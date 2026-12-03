@@ -12,16 +12,18 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy import func, select
+from sqlalchemy import Integer, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthenticatedCandidate, get_current_candidate
 from app.core.database import get_db
 from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, decrypt_token
+from app.models.analytics_event import AnalyticsEvent
 from app.models.candidate import Candidate
 from app.models.career_insight import CareerInsight
 from app.models.document import Document
+from app.schemas.analytics import CandidateAnalyticsResponse, GapQueryItem, TopQueryItem
 from app.schemas.candidate import (
     CandidateMeResponse,
     CandidateProfileUpdateRequest,
@@ -547,3 +549,125 @@ async def delete_insight(
             )
         except LookupError:
             pass
+
+
+@router.get("/analytics", response_model=CandidateAnalyticsResponse)
+async def get_analytics(
+    current: Annotated[AuthenticatedCandidate, Depends(get_current_candidate)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> CandidateAnalyticsResponse:
+    """Return recruiter views, query counts, gap refusals, cache hit rate, and latency percentiles."""
+    cid = current.candidate_id
+
+    summary_stmt = select(
+        func.count().filter(AnalyticsEvent.event_type == "profile_view").label("profile_views"),
+        func.count()
+        .filter(AnalyticsEvent.event_type.in_(["chat_query", "chat_refusal"]))
+        .label("total_chat_queries"),
+        func.count().filter(AnalyticsEvent.event_type == "chat_refusal").label("refusal_count"),
+        func.count().filter(AnalyticsEvent.event_type == "jd_analysis").label("jd_analyses"),
+        func.coalesce(
+            func.sum(
+                case(
+                    (
+                        AnalyticsEvent.event_type.in_(["chat_query", "chat_refusal"])
+                        & AnalyticsEvent.cache_hit.is_(True),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ),
+            0,
+        ).label("cache_hits"),
+        func.percentile_cont(0.5)
+        .within_group(AnalyticsEvent.latency_ms)
+        .filter(
+            AnalyticsEvent.event_type.in_(["chat_query", "chat_refusal", "jd_analysis"]),
+            AnalyticsEvent.latency_ms.is_not(None),
+        )
+        .label("p50_latency_ms"),
+        func.percentile_cont(0.95)
+        .within_group(AnalyticsEvent.latency_ms)
+        .filter(
+            AnalyticsEvent.event_type.in_(["chat_query", "chat_refusal", "jd_analysis"]),
+            AnalyticsEvent.latency_ms.is_not(None),
+        )
+        .label("p95_latency_ms"),
+    ).where(AnalyticsEvent.candidate_id == cid)
+
+    summary = (await db.execute(summary_stmt)).mappings().one()
+
+    total_chat = int(summary["total_chat_queries"] or 0)
+    cache_hits = int(summary["cache_hits"] or 0)
+    cache_hit_rate = round(cache_hits / total_chat, 4) if total_chat > 0 else 0.0
+
+    top_stmt = (
+        select(
+            AnalyticsEvent.query_text,
+            func.count().label("count"),
+            func.coalesce(
+                func.sum(func.cast(AnalyticsEvent.was_answered, Integer)),
+                0,
+            ).label("answered_count"),
+        )
+        .where(
+            AnalyticsEvent.candidate_id == cid,
+            AnalyticsEvent.event_type.in_(["chat_query", "chat_refusal"]),
+            AnalyticsEvent.query_text.is_not(None),
+        )
+        .group_by(AnalyticsEvent.query_text)
+        .order_by(func.count().desc())
+        .limit(10)
+    )
+    top_rows = (await db.execute(top_stmt)).mappings().all()
+
+    gaps_stmt = (
+        select(
+            AnalyticsEvent.query_text,
+            func.count().label("count"),
+            func.max(AnalyticsEvent.created_at).label("last_seen"),
+        )
+        .where(
+            AnalyticsEvent.candidate_id == cid,
+            AnalyticsEvent.event_type == "chat_refusal",
+            AnalyticsEvent.query_text.is_not(None),
+        )
+        .group_by(AnalyticsEvent.query_text)
+        .order_by(func.count().desc(), func.max(AnalyticsEvent.created_at).desc())
+        .limit(10)
+    )
+    gap_rows = (await db.execute(gaps_stmt)).mappings().all()
+
+    return CandidateAnalyticsResponse(
+        profile_views=int(summary["profile_views"] or 0),
+        total_chat_queries=total_chat,
+        refusal_count=int(summary["refusal_count"] or 0),
+        jd_analyses=int(summary["jd_analyses"] or 0),
+        cache_hit_rate=cache_hit_rate,
+        p50_latency_ms=(
+            round(float(summary["p50_latency_ms"]), 2)
+            if summary["p50_latency_ms"] is not None
+            else None
+        ),
+        p95_latency_ms=(
+            round(float(summary["p95_latency_ms"]), 2)
+            if summary["p95_latency_ms"] is not None
+            else None
+        ),
+        top_queries=[
+            TopQueryItem(
+                query_text=str(row["query_text"]),
+                count=int(row["count"]),
+                answered_count=int(row["answered_count"] or 0),
+            )
+            for row in top_rows
+        ],
+        unanswered_queries=[
+            GapQueryItem(
+                query_text=str(row["query_text"]),
+                count=int(row["count"]),
+                last_seen=row["last_seen"],
+            )
+            for row in gap_rows
+        ],
+    )

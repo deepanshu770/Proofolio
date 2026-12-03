@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.candidate import router as candidate_router
 from app.api.internal import router as internal_router
+from app.api.public import router as public_router
 from app.core.config import get_settings
 from app.core.database import check_database_health, engine
 from app.core.redis_client import check_redis_health, close_redis_client
@@ -44,6 +45,7 @@ def create_app() -> FastAPI:
 
     app.include_router(internal_router)
     app.include_router(candidate_router)
+    app.include_router(public_router)
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     async def health_check() -> JSONResponse:
