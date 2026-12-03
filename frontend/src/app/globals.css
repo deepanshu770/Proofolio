@@ -1,1 +1,40 @@
 @import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-ibm-plex-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Swiss Engineering Ledger Palette (Google Stitch v2) */
+  --color-ledger-canvas: #fcf9f7;
+  --color-ledger-surface: #ffffff;
+  --color-ledger-low: #f6f3f1;
+  --color-ledger-mid: #f0edeb;
+  --color-ledger-high: #e5e2e0;
+  --color-ledger-ink: #242423;
+  --color-ledger-muted: #4d4636;
+  --color-ledger-outline: #d1c5b0;
+  --color-ledger-gold: #f5cb5c;
+  --color-ledger-gold-hover: #ebc254;
+  --color-ledger-gold-ink: #765b00;
+  --color-ledger-sage: #e8eddf;
+  --color-ledger-sage-ink: #43483e;
+  --color-ledger-cool: #cfdbd5;
+  --color-ledger-verified: #ecfdf5;
+  --color-ledger-verified-ink: #065f46;
+  --color-ledger-warn: #d97706;
+  --color-ledger-error: #ba1a1a;
+  --color-ledger-error-bg: #ffdad6;
+  --color-ledger-error-ink: #93000a;
+}
+
+@layer base {
+  body {
+    background-color: #fcf9f7;
+    color: #242423;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

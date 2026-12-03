@@ -49,29 +49,36 @@ export function RecruiterPortfolioWorkspace({ portfolio }: RecruiterPortfolioWor
   const chatEndpoint = `${getPublicApiBaseUrl()}/api/public/u/${encodeURIComponent(portfolio.slug)}/chat`;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-6 py-3.5">
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen bg-ledger-canvas text-ledger-ink">
+      <header className="sticky top-0 z-30 border-b border-ledger-ink/10 bg-ledger-surface/95 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-3.5">
+          <div className="flex flex-wrap items-center gap-3">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900"
+              className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-ledger-ink"
             >
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
+              <span className="flex h-6 w-6 items-center justify-center rounded border border-ledger-ink/15 bg-ledger-gold text-ledger-ink">
+                <ShieldCheck className="h-3.5 w-3.5" />
+              </span>
               ProofFolio
             </Link>
-            <span className="text-slate-300">/</span>
-            <span className="font-mono text-xs text-slate-600">/u/{portfolio.slug}</span>
+            <span className="text-ledger-outline">/</span>
+            <span className="rounded border border-ledger-ink/12 bg-ledger-low px-2 py-0.5 font-mono text-xs text-ledger-muted">
+              /u/{portfolio.slug}
+            </span>
+            <span className="hidden items-center gap-1 rounded-full border border-ledger-ink/15 bg-ledger-verified px-2.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-ledger-verified-ink sm:inline-flex">
+              Verified RAG Evidence
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1">
+          <div className="flex items-center gap-1 rounded-lg border border-ledger-ink/12 bg-ledger-low p-1">
             <button
               type="button"
               onClick={() => setActiveTab("portfolio")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                 activeTab === "portfolio"
-                  ? "bg-white text-slate-900 shadow-xs ring-1 ring-slate-200"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-ledger-gold text-ledger-ink shadow-xs"
+                  : "text-ledger-muted hover:text-ledger-ink"
               }`}
             >
               <Briefcase className="h-3.5 w-3.5" />
@@ -80,10 +87,10 @@ export function RecruiterPortfolioWorkspace({ portfolio }: RecruiterPortfolioWor
             <button
               type="button"
               onClick={() => setActiveTab("jd_fit")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                 activeTab === "jd_fit"
-                  ? "bg-white text-slate-900 shadow-xs ring-1 ring-slate-200"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-ledger-gold text-ledger-ink shadow-xs"
+                  : "text-ledger-muted hover:text-ledger-ink"
               }`}
             >
               <FileSearch className="h-3.5 w-3.5" />
@@ -93,9 +100,9 @@ export function RecruiterPortfolioWorkspace({ portfolio }: RecruiterPortfolioWor
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-6 py-8">
+      <main className="mx-auto max-w-7xl px-6 py-8">
         {activeTab === "portfolio" ? (
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_400px] lg:items-start">
+          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_420px] lg:items-start">
             <PortfolioContent portfolio={portfolio} />
 
             <div className="lg:sticky lg:top-20">
@@ -107,11 +114,19 @@ export function RecruiterPortfolioWorkspace({ portfolio }: RecruiterPortfolioWor
             </div>
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl">
+          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_420px] lg:items-start">
             <JdFitPanel
               slug={portfolio.slug}
               onInspectCitation={(label, data) => setInspectedCitation({ label, data })}
             />
+
+            <div className="lg:sticky lg:top-20">
+              <RagChatPanel
+                endpointUrl={chatEndpoint}
+                starterPrompts={portfolio.starter_prompts}
+                onInspectCitation={(label, data) => setInspectedCitation({ label, data })}
+              />
+            </div>
           </div>
         )}
       </main>

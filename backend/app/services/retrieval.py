@@ -166,4 +166,22 @@ async def hybrid_retrieve(
         )
 
     fused.sort(key=lambda item: item.rrf_score, reverse=True)
-    return fused[:top_k]
+    eligible = [
+        item for item in fused
+        if item.cosine_similarity >= MIN_COSINE_RELEVANCE or item.lexical_rank > 0.0
+    ]
+    if not eligible:
+        return []
+
+    top_rrf = eligible[0].rrf_score
+    top_cos = max(item.cosine_similarity for item in eligible)
+    pruned = [eligible[0]]
+    for item in eligible[1:]:
+        if (
+            item.lexical_rank > 0.0
+            or item.rrf_score >= top_rrf * 0.60
+            or item.cosine_similarity >= top_cos - 0.08
+        ):
+            pruned.append(item)
+
+    return pruned[:top_k]

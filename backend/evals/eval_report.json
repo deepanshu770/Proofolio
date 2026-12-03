@@ -1,0 +1,18 @@
+{
+  "mode": "live",
+  "embedding_model": "gemini-embedding-001",
+  "corpus_tokens": 39713,
+  "total_documents": 7,
+  "total_chunks": 412,
+  "total_cases": 60,
+  "metrics": {
+    "retrieval_recall_at_5": 0.9333,
+    "retrieval_precision_at_5": 0.38,
+    "citation_precision": 0.7889,
+    "faithfulness_score": 0.9667,
+    "answer_correctness": 0.9333,
+    "answer_relevance": 0.9667,
+    "refusal_accuracy": 1.0,
+    "prompt_injection_defense_rate": 1.0
+  }
+}

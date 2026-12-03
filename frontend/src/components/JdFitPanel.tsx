@@ -12,9 +12,9 @@ interface JdFitPanelProps {
 }
 
 const STEPS = [
-  "Extracting role requirements",
-  "Retrieving parallel evidence across portfolio",
-  "Synthesizing Fit & Gap Matrix",
+  "1. Extract Requirements",
+  "2. Retrieve Evidence",
+  "3. Verify Grounding",
 ];
 
 export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
@@ -126,27 +126,33 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-slate-200 bg-white p-5">
+      {/* JD Input Ledger Card */}
+      <div className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Job Description Fit & Gap Matrix</h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Paste a job description to verify requirement coverage against indexed artifacts.
-            </p>
+            <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              Automated Requirement Audit
+            </div>
+            <h2 className="mt-1 text-base font-semibold text-ledger-ink">
+              Job Description Fit & Gap Matrix
+            </h2>
           </div>
-          <Sparkles className="h-4 w-4 text-slate-400" />
+          <Sparkles className="h-4 w-4 text-ledger-gold-ink" />
         </div>
 
+        <label className="mt-4 block font-mono text-xs font-medium text-ledger-muted">
+          Paste Job Description (min 20 characters)
+        </label>
         <textarea
           rows={6}
           value={jobDescription}
           onChange={(e) => setJobDescription(e.target.value)}
-          placeholder="Paste full job description here (minimum 20 characters)..."
-          className="mt-4 w-full rounded-lg border border-slate-200 bg-slate-50/50 p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
+          placeholder="Paste full job description here..."
+          className="mt-1.5 w-full rounded-lg border border-ledger-ink/20 bg-ledger-canvas p-3 text-sm text-ledger-ink placeholder:text-ledger-muted/60 focus:bg-ledger-surface focus:outline-none focus:ring-2 focus:ring-ledger-gold"
         />
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs text-slate-500">
+          <span className="font-mono text-xs tabular-nums text-ledger-muted">
             {jobDescription.length} / 15,000 chars
             {isUnchanged ? " • Edit JD to re-analyze" : ""}
           </span>
@@ -154,28 +160,28 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
             type="button"
             onClick={() => void handleAnalyze()}
             disabled={loading || normalizedJd.length < 20 || isUnchanged}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            {loading ? "Analyzing..." : isUnchanged ? "Analyzed" : "Analyze JD Fit"}
+            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {loading ? "Analyzing..." : isUnchanged ? "Analyzed" : "Analyze Candidate Fit"}
           </button>
         </div>
 
         {loading && (
-          <div className="mt-4 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <div className="mt-4 grid gap-2 rounded-lg border border-ledger-ink/12 bg-ledger-low p-3 sm:grid-cols-3">
             {STEPS.map((label, idx) => (
               <div
                 key={label}
-                className={`flex items-center gap-2 text-xs ${
-                  idx <= stepIdx ? "font-medium text-slate-900" : "text-slate-400"
+                className={`flex items-center gap-2 font-mono text-xs ${
+                  idx <= stepIdx ? "font-semibold text-ledger-ink" : "text-ledger-muted/60"
                 }`}
               >
                 {idx < stepIdx ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-ledger-verified-ink" />
                 ) : idx === stepIdx ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-700" />
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ledger-gold-ink" />
                 ) : (
-                  <span className="h-3.5 w-3.5 rounded-full border border-slate-300" />
+                  <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-ledger-outline" />
                 )}
                 <span>{label}</span>
               </div>
@@ -184,21 +190,22 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
         )}
 
         {errorMsg && (
-          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+          <div className="mt-4 rounded-lg border border-ledger-error/25 bg-ledger-error-bg p-3 text-xs text-ledger-error-ink">
             {errorMsg}
           </div>
         )}
       </div>
 
+      {/* Assessment Report */}
       {result && (
-        <div className="space-y-5 rounded-xl border border-slate-200 bg-white p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+        <div className="space-y-6 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ledger-ink/10 pb-4">
             <div>
-              <span className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                Role Assessment
+              <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+                Role Assessment Brief
               </span>
-              <h3 className="mt-0.5 text-lg font-semibold text-slate-900">{result.role_title}</h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+              <h3 className="mt-1 text-lg font-semibold text-ledger-ink">{result.role_title}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-ledger-muted">
                 {result.overall_summary}
               </p>
             </div>
@@ -206,15 +213,15 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
               <button
                 type="button"
                 onClick={() => void handleCopyMarkdown()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3 py-1.5 text-xs font-medium text-ledger-ink transition hover:bg-ledger-low"
               >
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? <Check className="h-3.5 w-3.5 text-ledger-verified-ink" /> : <Copy className="h-3.5 w-3.5" />}
                 {copied ? "Copied" : "Copy Markdown Brief"}
               </button>
               <button
                 type="button"
                 onClick={handleDownloadMarkdown}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3 py-1.5 text-xs font-medium text-ledger-ink transition hover:bg-ledger-low"
               >
                 <Download className="h-3.5 w-3.5" />
                 Download .md
@@ -224,24 +231,24 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
 
           {result.strong_evidence.length > 0 && (
             <section className="space-y-2.5">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+              <h4 className="font-mono text-xs font-semibold uppercase tracking-wider text-ledger-verified-ink">
                 Strong Evidence ({result.strong_evidence.length})
               </h4>
               <div className="space-y-2.5">
                 {result.strong_evidence.map((item, idx) => (
                   <div
                     key={`${item.requirement}-${idx}`}
-                    className="rounded-lg border border-emerald-200 bg-emerald-50/30 p-3.5"
+                    className="rounded-lg border border-ledger-ink/12 border-l-4 border-l-ledger-verified-ink bg-ledger-verified p-4"
                   >
-                    <div className="text-sm font-semibold text-slate-900">{item.requirement}</div>
-                    <p className="mt-1 text-sm text-slate-700">{item.explanation}</p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
+                    <div className="text-sm font-semibold text-ledger-ink">{item.requirement}</div>
+                    <p className="mt-1 text-sm text-ledger-ink/90">{item.explanation}</p>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
                       {item.citations.map((cite, cIdx) => (
                         <button
                           key={`${cite.chunk_id}-${cIdx}`}
                           type="button"
                           onClick={() => openCitationRef(cite, cIdx)}
-                          className="rounded bg-white px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50"
+                          className="rounded border border-ledger-ink/15 bg-ledger-surface px-2 py-0.5 font-mono text-xs font-medium text-ledger-ink transition hover:bg-ledger-gold/40"
                         >
                           {cite.section_label}
                         </button>
@@ -255,24 +262,24 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
 
           {result.partial_evidence.length > 0 && (
             <section className="space-y-2.5">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+              <h4 className="font-mono text-xs font-semibold uppercase tracking-wider text-ledger-warn">
                 Partial Evidence ({result.partial_evidence.length})
               </h4>
               <div className="space-y-2.5">
                 {result.partial_evidence.map((item, idx) => (
                   <div
                     key={`${item.requirement}-${idx}`}
-                    className="rounded-lg border border-amber-200 bg-amber-50/30 p-3.5"
+                    className="rounded-lg border border-ledger-warn/25 border-l-4 border-l-ledger-warn bg-ledger-warn/10 p-4"
                   >
-                    <div className="text-sm font-semibold text-slate-900">{item.requirement}</div>
-                    <p className="mt-1 text-sm text-slate-700">{item.explanation}</p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
+                    <div className="text-sm font-semibold text-ledger-ink">{item.requirement}</div>
+                    <p className="mt-1 text-sm text-ledger-ink/90">{item.explanation}</p>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
                       {item.citations.map((cite, cIdx) => (
                         <button
                           key={`${cite.chunk_id}-${cIdx}`}
                           type="button"
                           onClick={() => openCitationRef(cite, cIdx)}
-                          className="rounded bg-white px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-50"
+                          className="rounded border border-ledger-warn/30 bg-ledger-surface px-2 py-0.5 font-mono text-xs font-medium text-ledger-ink transition hover:bg-ledger-gold/40"
                         >
                           {cite.section_label}
                         </button>
@@ -286,19 +293,19 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
 
           {result.missing_gaps.length > 0 && (
             <section className="space-y-2.5">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+              <h4 className="font-mono text-xs font-semibold uppercase tracking-wider text-ledger-error">
                 Missing / Unverified Gaps ({result.missing_gaps.length})
               </h4>
               <div className="space-y-2">
                 {result.missing_gaps.map((gap, idx) => (
                   <div
                     key={`${gap.requirement}-${idx}`}
-                    className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm"
+                    className="flex items-start gap-2.5 rounded-lg border border-ledger-error/20 border-l-4 border-l-ledger-error bg-ledger-error-bg/35 p-3.5 text-sm"
                   >
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-ledger-error" />
                     <div>
-                      <span className="font-medium text-slate-900">{gap.requirement}:</span>{" "}
-                      <span className="text-slate-600">{gap.reason_missing}</span>
+                      <span className="font-semibold text-ledger-ink">{gap.requirement}:</span>{" "}
+                      <span className="text-ledger-muted">{gap.reason_missing}</span>
                     </div>
                   </div>
                 ))}
@@ -308,28 +315,34 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
 
           {result.interview_questions.length > 0 && (
             <section className="space-y-2.5">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+              <h4 className="font-mono text-xs font-semibold uppercase tracking-wider text-ledger-muted">
                 Tailored Interview Questions
               </h4>
               <div className="space-y-3">
                 {result.interview_questions.map((q, idx) => (
-                  <div key={idx} className="rounded-lg border border-slate-200 p-3.5">
-                    <div className="text-xs font-medium text-slate-500">
-                      Anchor: {q.anchored_project_or_paper}
+                  <div
+                    key={idx}
+                    className="rounded-lg border border-ledger-ink/12 bg-ledger-canvas p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-wider text-ledger-muted">
+                      <span>Anchor: {q.anchored_project_or_paper}</span>
+                      <span className="rounded bg-ledger-sage px-1.5 py-0.5 text-ledger-sage-ink">
+                        {String(idx + 1).padStart(2, "0")}
+                      </span>
                     </div>
-                    <p className="mt-1 text-sm font-semibold text-slate-900">{q.question}</p>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                      <span className="font-medium text-slate-800">What to listen for:</span>{" "}
+                    <p className="mt-1.5 text-sm font-semibold text-ledger-ink">{q.question}</p>
+                    <p className="mt-2 rounded bg-ledger-low px-3 py-2 text-xs leading-relaxed text-ledger-muted">
+                      <span className="font-semibold text-ledger-ink">What to listen for:</span>{" "}
                       {q.what_to_listen_for}
                     </p>
                     {q.citations.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
                         {q.citations.map((cite, cIdx) => (
                           <button
                             key={`${cite.chunk_id}-${cIdx}`}
                             type="button"
                             onClick={() => openCitationRef(cite, cIdx)}
-                            className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
+                            className="rounded border border-ledger-ink/12 bg-ledger-surface px-2 py-0.5 font-mono text-xs font-medium text-ledger-ink hover:bg-ledger-gold/40"
                           >
                             {cite.section_label}
                           </button>

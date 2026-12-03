@@ -25,6 +25,12 @@ function emptyPortfolio(username: string): CandidatePortfolioSchema {
   };
 }
 
+const INPUT_CLASS =
+  "mt-1 w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-3 py-2 text-sm text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold";
+
+const COMPACT_INPUT_CLASS =
+  "rounded-lg border border-ledger-ink/20 bg-ledger-surface px-2.5 py-1.5 text-sm text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold";
+
 export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
   const initial = { ...emptyPortfolio(me.github_username), ...me.profile_json };
   const [profile, setProfile] = useState<CandidatePortfolioSchema>({
@@ -76,30 +82,30 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
   return (
     <div className="space-y-6">
       {/* Publish & URL Bar */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-600">
+              <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
                 Public Portfolio Slug
               </label>
-              <div className="mt-1 flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm">
-                <span className="text-slate-400">/u/</span>
+              <div className="mt-1 flex items-center rounded-lg border border-ledger-ink/20 bg-ledger-canvas px-3 py-1.5 text-sm">
+                <span className="font-mono text-ledger-muted">/u/</span>
                 <input
                   type="text"
                   value={slug}
                   onChange={(e) => setSlug(e.target.value)}
-                  className="ml-0.5 bg-transparent font-mono text-slate-900 focus:outline-none"
+                  className="ml-0.5 bg-transparent font-mono text-ledger-ink focus:outline-none"
                 />
               </div>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-3 py-2 text-xs font-semibold text-ledger-ink">
               <input
                 type="checkbox"
                 checked={isPublished}
                 onChange={(e) => setIsPublished(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-slate-900"
+                className="h-4 w-4 rounded border-ledger-outline accent-ledger-gold"
               />
               Published (Publicly accessible)
             </label>
@@ -110,7 +116,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
               href={`/u/${me.slug}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3.5 py-2 font-mono text-xs font-medium text-ledger-ink hover:bg-ledger-low"
             >
               Open /u/{me.slug}
               <ExternalLink className="h-3.5 w-3.5" />
@@ -119,7 +125,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
               type="button"
               onClick={() => void handleSave()}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink hover:bg-ledger-gold-hover disabled:opacity-50"
             >
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
               Save Changes
@@ -127,69 +133,81 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
           </div>
         </div>
 
-        {message && <p className="mt-3 text-xs font-medium text-emerald-700">{message}</p>}
-        {errorMsg && <p className="mt-3 text-xs font-medium text-red-600">{errorMsg}</p>}
+        {message && <p className="mt-3 font-mono text-xs font-medium text-ledger-verified-ink">{message}</p>}
+        {errorMsg && <p className="mt-3 font-mono text-xs font-medium text-ledger-error">{errorMsg}</p>}
       </section>
 
       {/* Core Identity */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">Identity & Summary</h2>
+      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
+        <h2 className="text-sm font-semibold text-ledger-ink">Identity & Summary</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-medium text-slate-600">Full Name</label>
+            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              Full Name
+            </label>
             <input
               type="text"
               value={profile.full_name}
               onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600">Location</label>
+            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              Location
+            </label>
             <input
               type="text"
               value={profile.location ?? ""}
               onChange={(e) => setProfile({ ...profile, location: e.target.value })}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600">Headline</label>
+          <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            Headline
+          </label>
           <input
             type="text"
             value={profile.headline}
             onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
             placeholder="e.g., Senior Backend & AI Systems Engineer"
-            className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+            className={INPUT_CLASS}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600">Summary</label>
+          <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            Summary
+          </label>
           <textarea
             rows={3}
             value={profile.summary}
             onChange={(e) => setProfile({ ...profile, summary: e.target.value })}
-            className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+            className={INPUT_CLASS}
           />
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-medium text-slate-600">GitHub URL</label>
+            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              GitHub URL
+            </label>
             <input
               type="url"
               value={profile.links.github_url ?? ""}
               onChange={(e) =>
                 setProfile({ ...profile, links: { ...profile.links, github_url: e.target.value } })
               }
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600">LinkedIn URL</label>
+            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              LinkedIn URL
+            </label>
             <input
               type="url"
               value={profile.links.linkedin_url ?? ""}
@@ -199,11 +217,13 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                   links: { ...profile.links, linkedin_url: e.target.value },
                 })
               }
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600">Website URL</label>
+            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              Website URL
+            </label>
             <input
               type="url"
               value={profile.links.website_url ?? ""}
@@ -213,27 +233,29 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                   links: { ...profile.links, website_url: e.target.value },
                 })
               }
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600">Contact Email</label>
+            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              Contact Email
+            </label>
             <input
               type="email"
               value={profile.links.email ?? ""}
               onChange={(e) =>
                 setProfile({ ...profile, links: { ...profile.links, email: e.target.value } })
               }
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-400 focus:outline-none"
+              className={INPUT_CLASS}
             />
           </div>
         </div>
       </section>
 
       {/* Skill Groups */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">Skill Groups</h2>
+          <h2 className="text-sm font-semibold text-ledger-ink">Skill Groups</h2>
           <button
             type="button"
             onClick={() =>
@@ -242,7 +264,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 skill_groups: [...profile.skill_groups, { domain: "", skills: [] }],
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-2.5 py-1 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Group
@@ -250,7 +272,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         {profile.skill_groups.map((grp, idx) => (
-          <div key={idx} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-[200px_1fr_auto]">
+          <div key={idx} className="grid gap-3 rounded-lg border border-ledger-ink/10 bg-ledger-canvas p-3 sm:grid-cols-[200px_1fr_auto]">
             <input
               type="text"
               placeholder="Domain (e.g., Backend)"
@@ -260,7 +282,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 next[idx] = { ...grp, domain: e.target.value };
                 setProfile({ ...profile, skill_groups: next });
               }}
-              className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+              className={COMPACT_INPUT_CLASS}
             />
             <input
               type="text"
@@ -277,7 +299,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 };
                 setProfile({ ...profile, skill_groups: next });
               }}
-              className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+              className={COMPACT_INPUT_CLASS}
             />
             <button
               type="button"
@@ -287,7 +309,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                   skill_groups: profile.skill_groups.filter((_, i) => i !== idx),
                 })
               }
-              className="p-1.5 text-slate-400 hover:text-red-600"
+              className="p-1.5 text-ledger-muted hover:text-ledger-error"
               aria-label="Remove skill group"
             >
               <Trash2 className="h-4 w-4" />
@@ -297,9 +319,9 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
       </section>
 
       {/* Experience */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">Experience</h2>
+          <h2 className="text-sm font-semibold text-ledger-ink">Experience</h2>
           <button
             type="button"
             onClick={() =>
@@ -311,7 +333,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 ],
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-2.5 py-1 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Experience
@@ -319,7 +341,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         {profile.experience.map((exp, idx) => (
-          <div key={idx} className="space-y-3 rounded-lg border border-slate-200 p-4">
+          <div key={idx} className="space-y-3 rounded-lg border border-ledger-ink/10 bg-ledger-canvas p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="grid flex-1 gap-3 sm:grid-cols-3">
                 <input
@@ -331,7 +353,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     next[idx] = { ...exp, company: e.target.value };
                     setProfile({ ...profile, experience: next });
                   }}
-                  className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+                  className={COMPACT_INPUT_CLASS}
                 />
                 <input
                   type="text"
@@ -342,7 +364,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     next[idx] = { ...exp, role: e.target.value };
                     setProfile({ ...profile, experience: next });
                   }}
-                  className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+                  className={COMPACT_INPUT_CLASS}
                 />
                 <input
                   type="text"
@@ -353,7 +375,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     next[idx] = { ...exp, period: e.target.value };
                     setProfile({ ...profile, experience: next });
                   }}
-                  className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+                  className={COMPACT_INPUT_CLASS}
                 />
               </div>
               <button
@@ -364,7 +386,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     experience: profile.experience.filter((_, i) => i !== idx),
                   })
                 }
-                className="p-1.5 text-slate-400 hover:text-red-600"
+                className="p-1.5 text-ledger-muted hover:text-ledger-error"
                 aria-label="Remove experience"
               >
                 <Trash2 className="h-4 w-4" />
@@ -385,7 +407,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 };
                 setProfile({ ...profile, experience: next });
               }}
-              className="w-full rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+              className={`w-full ${COMPACT_INPUT_CLASS}`}
             />
             <input
               type="text"
@@ -402,16 +424,16 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 };
                 setProfile({ ...profile, experience: next });
               }}
-              className="w-full rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+              className={`w-full ${COMPACT_INPUT_CLASS}`}
             />
           </div>
         ))}
       </section>
 
       {/* Projects */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">Projects</h2>
+          <h2 className="text-sm font-semibold text-ledger-ink">Projects</h2>
           <button
             type="button"
             onClick={() =>
@@ -423,7 +445,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 ],
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-2.5 py-1 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Project
@@ -431,7 +453,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         {profile.projects.map((proj, idx) => (
-          <div key={idx} className="space-y-3 rounded-lg border border-slate-200 p-4">
+          <div key={idx} className="space-y-3 rounded-lg border border-ledger-ink/10 bg-ledger-canvas p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="grid flex-1 gap-3 sm:grid-cols-2">
                 <input
@@ -443,7 +465,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     next[idx] = { ...proj, name: e.target.value };
                     setProfile({ ...profile, projects: next });
                   }}
-                  className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+                  className={COMPACT_INPUT_CLASS}
                 />
                 <input
                   type="text"
@@ -454,7 +476,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     next[idx] = { ...proj, tagline: e.target.value };
                     setProfile({ ...profile, projects: next });
                   }}
-                  className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+                  className={COMPACT_INPUT_CLASS}
                 />
               </div>
               <button
@@ -465,7 +487,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     projects: profile.projects.filter((_, i) => i !== idx),
                   })
                 }
-                className="p-1.5 text-slate-400 hover:text-red-600"
+                className="p-1.5 text-ledger-muted hover:text-ledger-error"
                 aria-label="Remove project"
               >
                 <Trash2 className="h-4 w-4" />
@@ -481,7 +503,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                   next[idx] = { ...proj, repo_url: e.target.value };
                   setProfile({ ...profile, projects: next });
                 }}
-                className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+                className={COMPACT_INPUT_CLASS}
               />
               <input
                 type="url"
@@ -492,7 +514,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                   next[idx] = { ...proj, live_url: e.target.value };
                   setProfile({ ...profile, projects: next });
                 }}
-                className="rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+                className={COMPACT_INPUT_CLASS}
               />
             </div>
             <textarea
@@ -510,7 +532,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 };
                 setProfile({ ...profile, projects: next });
               }}
-              className="w-full rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+              className={`w-full ${COMPACT_INPUT_CLASS}`}
             />
             <input
               type="text"
@@ -527,7 +549,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 };
                 setProfile({ ...profile, projects: next });
               }}
-              className="w-full rounded border border-slate-200 px-2.5 py-1.5 text-sm"
+              className={`w-full ${COMPACT_INPUT_CLASS}`}
             />
           </div>
         ))}
