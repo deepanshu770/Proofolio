@@ -1,0 +1,88 @@
+import asyncio
+from functools import lru_cache
+from typing import Any
+
+import boto3
+from botocore.client import BaseClient
+from botocore.config import Config
+
+from app.core.config import get_settings
+
+
+@lru_cache(maxsize=1)
+def get_s3_client() -> BaseClient:
+    """Build a boto3 S3 client supporting both local MinIO and native AWS S3 IAM roles."""
+    settings = get_settings()
+    endpoint_url = (settings.S3_ENDPOINT_URL or "").strip()
+
+    client_kwargs: dict[str, Any] = {
+        "region_name": settings.AWS_REGION,
+        "config": Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"} if endpoint_url else {},
+        ),
+    }
+
+    if endpoint_url:
+        client_kwargs["endpoint_url"] = endpoint_url
+
+    if settings.AWS_ACCESS_KEY_ID and settings.AWS_SECRET_ACCESS_KEY:
+        client_kwargs["aws_access_key_id"] = settings.AWS_ACCESS_KEY_ID
+        client_kwargs["aws_secret_access_key"] = settings.AWS_SECRET_ACCESS_KEY
+
+    return boto3.client("s3", **client_kwargs)
+
+
+class S3StorageService:
+    """Async wrapper over boto3 S3 operations for portable MinIO/AWS S3 storage."""
+
+    def __init__(self, client: BaseClient | None = None, bucket_name: str | None = None) -> None:
+        settings = get_settings()
+        self._client = client or get_s3_client()
+        self._bucket = bucket_name or settings.S3_BUCKET_NAME
+
+    async def check_bucket_access(self) -> bool:
+        """Verify that the configured S3 bucket exists and is accessible."""
+        await asyncio.to_thread(self._client.head_bucket, Bucket=self._bucket)
+        return True
+
+    async def upload_bytes(
+        self,
+        key: str,
+        data: bytes,
+        content_type: str = "application/pdf",
+    ) -> str:
+        """Upload raw bytes to S3 under the specified object key."""
+        await asyncio.to_thread(
+            self._client.put_object,
+            Bucket=self._bucket,
+            Key=key,
+            Body=data,
+            ContentType=content_type,
+        )
+        return key
+
+    async def download_bytes(self, key: str) -> bytes:
+        """Download an object's bytes from S3."""
+        response = await asyncio.to_thread(
+            self._client.get_object,
+            Bucket=self._bucket,
+            Key=key,
+        )
+        return await asyncio.to_thread(response["Body"].read)
+
+    async def delete_object(self, key: str) -> None:
+        """Delete an object from S3."""
+        await asyncio.to_thread(
+            self._client.delete_object,
+            Bucket=self._bucket,
+            Key=key,
+        )
+
+    def generate_presigned_download_url(self, key: str, expires_in: int = 900) -> str:
+        """Generate a presigned GET URL with default 15-minute expiry."""
+        return self._client.generate_presigned_url(
+            ClientMethod="get_object",
+            Params={"Bucket": self._bucket, "Key": key},
+            ExpiresIn=expires_in,
+        )

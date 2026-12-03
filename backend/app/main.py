@@ -1,0 +1,85 @@
+from contextlib import asynccontextmanager
+
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import FastAPI, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.api.candidate import router as candidate_router
+from app.api.internal import router as internal_router
+from app.core.config import get_settings
+from app.core.database import check_database_health, engine
+from app.core.redis_client import check_redis_health, close_redis_client
+from app.core.s3_client import S3StorageService
+from app.schemas.health import HealthResponse
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Manage startup and shutdown cleanup of database and Redis pools."""
+    yield
+    await close_redis_client()
+    await engine.dispose()
+
+
+def create_app() -> FastAPI:
+    """Create and configure the ProofFolio FastAPI application."""
+    settings = get_settings()
+
+    app = FastAPI(
+        title="ProofFolio API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.FRONTEND_URL],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.include_router(internal_router)
+    app.include_router(candidate_router)
+
+    @app.get("/health", response_model=HealthResponse, tags=["health"])
+    async def health_check() -> JSONResponse:
+        """Verify PostgreSQL pgvector, Redis, and S3 bucket availability."""
+        pg_ok = False
+        redis_ok = False
+        s3_ok = False
+
+        try:
+            pg_ok = await check_database_health()
+        except (SQLAlchemyError, OSError):
+            pg_ok = False
+
+        try:
+            redis_ok = await check_redis_health()
+        except (RedisError, OSError):
+            redis_ok = False
+
+        try:
+            s3_ok = await S3StorageService().check_bucket_access()
+        except (BotoCoreError, ClientError, OSError):
+            s3_ok = False
+
+        all_ok = pg_ok and redis_ok and s3_ok
+        body = HealthResponse(
+            status="ok" if all_ok else "degraded",
+            postgres_pgvector=pg_ok,
+            redis=redis_ok,
+            s3_bucket=s3_ok,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK if all_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=body.model_dump(),
+        )
+
+    return app
+
+
+app = create_app()
