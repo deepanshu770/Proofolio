@@ -158,6 +158,7 @@ async def public_jd_fit(
     payload: JDFitRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     gemini: Annotated[GeminiService, Depends(get_gemini_service)],
+    redis: Annotated[aioredis.Redis, Depends(get_redis_dependency)],
 ) -> JDFitResponse:
     """Run 3-step Agentic JD Fit & Gap Matrix analysis against a published portfolio."""
     candidate = await _get_published_candidate(db, slug)
@@ -165,4 +166,6 @@ async def public_jd_fit(
         candidate_id=candidate.id,
         job_description=payload.job_description,
         gemini_service=gemini,
+        index_version=candidate.index_version,
+        redis_client=redis,
     )

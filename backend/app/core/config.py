@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     # S3-Compatible Storage (blank S3_ENDPOINT_URL uses native AWS S3 + IAM role)
     S3_ENDPOINT_URL: str | None = ""
+    S3_PUBLIC_ENDPOINT_URL: str | None = ""
     S3_BUCKET_NAME: str = "prooffolio-docs"
     AWS_ACCESS_KEY_ID: str | None = None
     AWS_SECRET_ACCESS_KEY: str | None = None

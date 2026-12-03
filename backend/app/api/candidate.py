@@ -2,6 +2,7 @@ import uuid
 from typing import Annotated
 from uuid import UUID
 
+import redis.asyncio as aioredis
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -12,10 +13,11 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.responses import StreamingResponse
 from sqlalchemy import Integer, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthenticatedCandidate, get_current_candidate
+from app.api.deps import AuthenticatedCandidate, get_current_candidate, get_redis_dependency
 from app.core.database import get_db
 from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, decrypt_token
@@ -36,6 +38,8 @@ from app.schemas.candidate import (
     GitHubSyncReposResponse,
     PDFSourceType,
 )
+from app.schemas.public import PublicChatRequest
+from app.services.chat import stream_rag_chat_events
 from app.services.gemini import GeminiService
 from app.services.github_sync import GitHubSyncError, GitHubSyncService, validate_repo_full_name
 from app.services.ingestion import (
@@ -670,4 +674,34 @@ async def get_analytics(
             )
             for row in gap_rows
         ],
+    )
+
+
+@router.post("/sandbox/chat")
+async def sandbox_rag_chat(
+    payload: PublicChatRequest,
+    current: Annotated[AuthenticatedCandidate, Depends(get_current_candidate)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    gemini: Annotated[GeminiService, Depends(get_gemini_service)],
+    redis: Annotated[aioredis.Redis, Depends(get_redis_dependency)],
+) -> StreamingResponse:
+    """Private candidate RAG tester that works even when portfolio is in Draft mode."""
+    candidate = await _load_candidate(db, current.candidate_id)
+    event_stream = stream_rag_chat_events(
+        candidate_id=candidate.id,
+        index_version=candidate.index_version,
+        query=payload.query,
+        scope=payload.scope,
+        gemini_service=gemini,
+        redis_client=redis,
+        log_analytics=False,
+    )
+    return StreamingResponse(
+        event_stream,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )

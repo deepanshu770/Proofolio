@@ -1,13 +1,33 @@
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import httpx
 from google import genai
 from google.genai import types
+from google.genai.errors import APIError
+
+try:
+    from httpx2 import TimeoutException as _Httpx2Timeout
+except ImportError:  # pragma: no cover
+    _Httpx2Timeout = TimeoutError
 
 from app.core.config import Settings, get_settings
 from app.schemas.jd import JDFitResponse, JDRequirementsExtraction
 from app.schemas.portfolio import CandidatePortfolioSchema
+
+_MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
+_MAIN_MODEL_COOLDOWN_SECONDS = 120.0
+_MAIN_MODEL_TIMEOUT_SECONDS = 4.0
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_TIMEOUT_EXCEPTIONS = (TimeoutError, httpx.TimeoutException, _Httpx2Timeout)
+
+
+def _is_retryable_model_error(exc: Exception) -> bool:
+    if isinstance(exc, _TIMEOUT_EXCEPTIONS):
+        return True
+    return isinstance(exc, APIError) and exc.code in _RETRYABLE_STATUS_CODES
 
 RESUME_EXTRACTION_SYSTEM_PROMPT = (
     "You are a strict, factual resume parser. Extract structured portfolio fields "
@@ -40,26 +60,73 @@ class GeminiService:
         if self._client is None:
             if not self._settings.GEMINI_API_KEY or self._settings.GEMINI_API_KEY == "your_key_here":
                 raise GeminiServiceError("GEMINI_API_KEY is not configured.")
-            self._client = genai.Client(api_key=self._settings.GEMINI_API_KEY)
+            self._client = genai.Client(
+                api_key=self._settings.GEMINI_API_KEY,
+                http_options=types.HttpOptions(
+                    timeout=25000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
         return self._client
+
+    def _is_main_in_cooldown(self) -> bool:
+        if self._client is not None and not hasattr(self._client, "aio"):
+            return False
+        # Skip cooldown for injected fake test clients
+        if self._settings.GEMINI_API_KEY == "" or self._settings.GEMINI_API_KEY == "your_key_here":
+            return False
+        until = _MODEL_COOLDOWN_UNTIL.get(self._settings.GEMINI_MAIN_MODEL, 0.0)
+        return time.monotonic() < until
+
+    def _mark_main_cooldown(self) -> None:
+        _MODEL_COOLDOWN_UNTIL[self._settings.GEMINI_MAIN_MODEL] = (
+            time.monotonic() + _MAIN_MODEL_COOLDOWN_SECONDS
+        )
+
+    async def _generate_with_fallback(
+        self,
+        contents: str,
+        config: types.GenerateContentConfig,
+    ) -> Any:
+        """Call GEMINI_MAIN_MODEL with fast timeout & cooldown fallback to GEMINI_FAST_MODEL."""
+        client = self._get_client()
+        has_fallback = self._settings.GEMINI_FAST_MODEL != self._settings.GEMINI_MAIN_MODEL
+        use_fast_directly = has_fallback and self._client is None and self._is_main_in_cooldown()
+
+        if not use_fast_directly:
+            try:
+                coro = client.aio.models.generate_content(
+                    model=self._settings.GEMINI_MAIN_MODEL,
+                    contents=contents,
+                    config=config,
+                )
+                if has_fallback:
+                    return await asyncio.wait_for(coro, timeout=_MAIN_MODEL_TIMEOUT_SECONDS)
+                return await coro
+            except (APIError, *_TIMEOUT_EXCEPTIONS) as exc:
+                if has_fallback and _is_retryable_model_error(exc):
+                    self._mark_main_cooldown()
+                else:
+                    raise
+
+        return await client.aio.models.generate_content(
+            model=self._settings.GEMINI_FAST_MODEL,
+            contents=contents,
+            config=config,
+        )
 
     async def extract_resume_schema(self, markdown_text: str) -> CandidatePortfolioSchema:
         """Extract a validated CandidatePortfolioSchema from sanitized resume Markdown."""
         if not markdown_text.strip():
             raise GeminiServiceError("Cannot extract portfolio schema from empty resume text.")
 
-        client = self._get_client()
         config = types.GenerateContentConfig(
             system_instruction=RESUME_EXTRACTION_SYSTEM_PROMPT,
             response_mime_type="application/json",
             response_schema=CandidatePortfolioSchema,
             temperature=0.1,
         )
-        response = await client.aio.models.generate_content(
-            model=self._settings.GEMINI_MAIN_MODEL,
-            contents=markdown_text,
-            config=config,
-        )
+        response = await self._generate_with_fallback(markdown_text, config)
 
         parsed = getattr(response, "parsed", None)
         if isinstance(parsed, CandidatePortfolioSchema):
@@ -120,21 +187,65 @@ class GeminiService:
         system_prompt: str,
         user_prompt: str,
     ) -> AsyncIterator[str]:
-        """Stream text deltas from GEMINI_MAIN_MODEL for citation-grounded RAG chat."""
+        """Stream text deltas from GEMINI_MAIN_MODEL with cooldown fallback to GEMINI_FAST_MODEL."""
+        use_fast_directly = self._client is None and self._is_main_in_cooldown()
         client = self._get_client()
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             temperature=0.2,
         )
-        stream = await client.aio.models.generate_content_stream(
-            model=self._settings.GEMINI_MAIN_MODEL,
-            contents=user_prompt,
-            config=config,
+        models_to_try = (
+            [self._settings.GEMINI_FAST_MODEL]
+            if use_fast_directly and self._settings.GEMINI_FAST_MODEL != self._settings.GEMINI_MAIN_MODEL
+            else [self._settings.GEMINI_MAIN_MODEL]
         )
-        async for part in stream:
-            delta = getattr(part, "text", None)
-            if delta:
-                yield delta
+        if not use_fast_directly and self._settings.GEMINI_FAST_MODEL != self._settings.GEMINI_MAIN_MODEL:
+            models_to_try.append(self._settings.GEMINI_FAST_MODEL)
+
+        last_exc: Exception | None = None
+        for idx, model_name in enumerate(models_to_try):
+            emitted_any = False
+            has_next = idx + 1 < len(models_to_try)
+            try:
+                stream_coro = client.aio.models.generate_content_stream(
+                    model=model_name,
+                    contents=user_prompt,
+                    config=config,
+                )
+                stream = (
+                    await asyncio.wait_for(stream_coro, timeout=_MAIN_MODEL_TIMEOUT_SECONDS)
+                    if has_next
+                    else await stream_coro
+                )
+                stream_iter = stream.__aiter__()
+                if has_next:
+                    first_part = await asyncio.wait_for(
+                        anext(stream_iter),
+                        timeout=_MAIN_MODEL_TIMEOUT_SECONDS,
+                    )
+                    first_delta = getattr(first_part, "text", None)
+                    if first_delta:
+                        emitted_any = True
+                        yield first_delta
+
+                async for part in stream_iter:
+                    delta = getattr(part, "text", None)
+                    if delta:
+                        emitted_any = True
+                        yield delta
+                return
+            except (APIError, StopAsyncIteration, *_TIMEOUT_EXCEPTIONS) as exc:
+                if isinstance(exc, StopAsyncIteration):
+                    return
+                last_exc = exc
+                if not emitted_any and has_next and _is_retryable_model_error(exc):
+                    if model_name == self._settings.GEMINI_MAIN_MODEL:
+                        self._mark_main_cooldown()
+                    continue
+                raise
+
+        if last_exc is not None:
+            raise last_exc
 
     async def extract_jd_requirements(self, job_description: str) -> JDRequirementsExtraction:
         """Extract structured role title and requirements using GEMINI_FAST_MODEL."""
@@ -171,18 +282,13 @@ class GeminiService:
         evidence_prompt: str,
     ) -> JDFitResponse:
         """Synthesize a citation-grounded JDFitResponse using GEMINI_MAIN_MODEL."""
-        client = self._get_client()
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             response_mime_type="application/json",
             response_schema=JDFitResponse,
             temperature=0.1,
         )
-        response = await client.aio.models.generate_content(
-            model=self._settings.GEMINI_MAIN_MODEL,
-            contents=evidence_prompt,
-            config=config,
-        )
+        response = await self._generate_with_fallback(evidence_prompt, config)
         parsed = getattr(response, "parsed", None)
         if isinstance(parsed, JDFitResponse):
             return parsed

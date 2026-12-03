@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 from uuid import UUID
 
@@ -175,7 +176,12 @@ async def ingest_resume_document(
             await session.commit()
 
         pdf_bytes = await s3.download_bytes(s3_key)
-        raw_pages = parse_pdf_bytes(pdf_bytes, content_type=content_type, filename=filename)
+        raw_pages = await asyncio.to_thread(
+            parse_pdf_bytes,
+            pdf_bytes,
+            content_type=content_type,
+            filename=filename,
+        )
         sanitized_pages, flags = _sanitize_pages(raw_pages)
         combined_markdown = "\n\n".join(page.text for page in sanitized_pages)
 
@@ -227,7 +233,12 @@ async def ingest_pdf_document(
             await session.commit()
 
         pdf_bytes = await s3.download_bytes(s3_key)
-        raw_pages = parse_pdf_bytes(pdf_bytes, content_type=content_type, filename=filename)
+        raw_pages = await asyncio.to_thread(
+            parse_pdf_bytes,
+            pdf_bytes,
+            content_type=content_type,
+            filename=filename,
+        )
         sanitized_pages, flags = _sanitize_pages(raw_pages)
         chunk_payloads = chunk_pdf_pages(source_type, title, sanitized_pages)
         if not chunk_payloads:

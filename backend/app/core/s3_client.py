@@ -9,11 +9,11 @@ from botocore.config import Config
 from app.core.config import get_settings
 
 
-@lru_cache(maxsize=1)
-def get_s3_client() -> BaseClient:
+@lru_cache(maxsize=2)
+def _build_s3_client(endpoint_override: str = "") -> BaseClient:
     """Build a boto3 S3 client supporting both local MinIO and native AWS S3 IAM roles."""
     settings = get_settings()
-    endpoint_url = (settings.S3_ENDPOINT_URL or "").strip()
+    endpoint_url = (endpoint_override or settings.S3_ENDPOINT_URL or "").strip()
 
     client_kwargs: dict[str, Any] = {
         "region_name": settings.AWS_REGION,
@@ -33,12 +33,25 @@ def get_s3_client() -> BaseClient:
     return boto3.client("s3", **client_kwargs)
 
 
+def get_s3_client() -> BaseClient:
+    """Return cached internal S3 client."""
+    return _build_s3_client("")
+
+
+def get_public_presign_s3_client() -> BaseClient:
+    """Return S3 client configured with S3_PUBLIC_ENDPOINT_URL if set (for browser presigned URLs)."""
+    settings = get_settings()
+    public_endpoint = (settings.S3_PUBLIC_ENDPOINT_URL or "").strip()
+    return _build_s3_client(public_endpoint)
+
+
 class S3StorageService:
     """Async wrapper over boto3 S3 operations for portable MinIO/AWS S3 storage."""
 
     def __init__(self, client: BaseClient | None = None, bucket_name: str | None = None) -> None:
         settings = get_settings()
         self._client = client or get_s3_client()
+        self._presign_client = client or get_public_presign_s3_client()
         self._bucket = bucket_name or settings.S3_BUCKET_NAME
 
     async def check_bucket_access(self) -> bool:
@@ -81,7 +94,7 @@ class S3StorageService:
 
     def generate_presigned_download_url(self, key: str, expires_in: int = 900) -> str:
         """Generate a presigned GET URL with default 15-minute expiry."""
-        return self._client.generate_presigned_url(
+        return self._presign_client.generate_presigned_url(
             ClientMethod="get_object",
             Params={"Bucket": self._bucket, "Key": key},
             ExpiresIn=expires_in,

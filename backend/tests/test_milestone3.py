@@ -24,7 +24,7 @@ from app.schemas.jd import (
     MissingGap,
     RequirementEvidence,
 )
-from app.services.chat import REFUSAL_MESSAGE
+from app.services.chat import REFUSAL_MESSAGE, _filter_invalid_citations
 from app.services.gemini import GeminiService
 from app.services.retrieval import hybrid_retrieve
 
@@ -262,6 +262,8 @@ async def _cleanup_tenants(cand_ids: list[uuid.UUID]) -> None:
     for cid in cand_ids:
         async for key in redis.scan_iter(match=f"rag:{cid}:*"):
             await redis.delete(key)
+        async for key in redis.scan_iter(match=f"jdfit:{cid}:*"):
+            await redis.delete(key)
     async for key in redis.scan_iter(match="ratelimit:public_*"):
         await redis.delete(key)
 
@@ -311,6 +313,7 @@ async def test_tenant_isolation_and_hybrid_rrf_advantage() -> None:
 
 async def test_chat_refusal_cache_invalidation_and_analytics() -> None:
     """Refusal logs chat_refusal; answered query caches in Redis and busts on index_version bump."""
+    assert _filter_invalid_citations("Built X [C1, C2, C99].", {"C1", "C2"}) == "Built X [C1] [C2]."
     cand_a_id, slug_a, cand_b_id, slug_b, _, _ = await _seed_two_tenants()
     fake_gemini = _FakeRAGGeminiService()
 
@@ -445,13 +448,15 @@ async def test_jd_fit_schema_grounding_and_rate_limiter() -> None:
             assert fit.role_title == "Senior Distributed AI Engineer"
             assert fit.markdown_export.strip()
             assert len(fit.strong_evidence) == 1
+            assert len(fit.strong_evidence[0].explanation.split()) <= 15
             # Hallucinated fake_cid must have been stripped by grounding validator
             assert len(fit.strong_evidence[0].citations) == 1
             assert fit.strong_evidence[0].citations[0].section_label.startswith("Hybrid Search Design")
             assert len(fit.missing_gaps) == 1
             assert len(fit.interview_questions) == 1
+            assert fake_gemini.jd_synth_count == 1
 
-            # 2. Rate Limiter Test: JD Fit limit is 10 req / 10 min / IP -> 11th request returns 429
+            # 2. Rate Limiter & Cache Check: unchanged JD hits Redis cache (jd_synth_count stays 1)
             for _ in range(9):
                 ok_resp = await client.post(
                     f"/api/public/u/{slug_a}/jd-fit",
@@ -459,6 +464,7 @@ async def test_jd_fit_schema_grounding_and_rate_limiter() -> None:
                     json=jd_payload,
                 )
                 assert ok_resp.status_code == 200
+            assert fake_gemini.jd_synth_count == 1
 
             limited = await client.post(
                 f"/api/public/u/{slug_a}/jd-fit",
