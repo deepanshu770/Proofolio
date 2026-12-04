@@ -34,11 +34,12 @@ async function proxyRequest(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
 ): Promise<NextResponse> {
+  const requestId = req.headers.get("x-request-id")?.trim() || crypto.randomUUID();
   const session = await auth();
   if (!session?.backendJwt) {
     return NextResponse.json(
       { detail: "Authentication required." },
-      { status: 401 },
+      { status: 401, headers: { "X-Request-ID": requestId } },
     );
   }
 
@@ -47,13 +48,14 @@ async function proxyRequest(
   if (!targetPath) {
     return NextResponse.json(
       { detail: "Invalid backend proxy path." },
-      { status: 400 },
+      { status: 400, headers: { "X-Request-ID": requestId } },
     );
   }
 
   const targetUrl = `${getBackendBaseUrl()}${targetPath}${req.nextUrl.search}`;
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${session.backendJwt}`);
+  headers.set("X-Request-ID", requestId);
 
   const contentType = req.headers.get("content-type");
   if (contentType) {
@@ -71,21 +73,29 @@ async function proxyRequest(
     cache: "no-store",
   };
 
-  if (FORWARDED_METHODS_WITH_BODY.has(req.method) && req.body) {
-    init.body = await req.arrayBuffer();
-  }
+  try {
+    if (FORWARDED_METHODS_WITH_BODY.has(req.method) && req.body) {
+      init.body = await req.arrayBuffer();
+    }
 
-  const upstream = await fetch(targetUrl, init);
-  const responseHeaders = new Headers();
-  const upstreamContentType = upstream.headers.get("content-type");
-  if (upstreamContentType) {
-    responseHeaders.set("Content-Type", upstreamContentType);
-  }
+    const upstream = await fetch(targetUrl, init);
+    const responseHeaders = new Headers();
+    responseHeaders.set("X-Request-ID", upstream.headers.get("x-request-id") || requestId);
+    const upstreamContentType = upstream.headers.get("content-type");
+    if (upstreamContentType) {
+      responseHeaders.set("Content-Type", upstreamContentType);
+    }
 
-  return new NextResponse(upstream.body, {
-    status: upstream.status,
-    headers: responseHeaders,
-  });
+    return new NextResponse(upstream.body, {
+      status: upstream.status,
+      headers: responseHeaders,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { detail: err instanceof Error ? err.message : "Backend proxy request failed." },
+      { status: 502, headers: { "X-Request-ID": requestId } },
+    );
+  }
 }
 
 export async function GET(

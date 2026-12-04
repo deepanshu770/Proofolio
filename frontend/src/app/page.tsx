@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { ArrowRight, CheckCircle2, FileSearch, Github, ShieldCheck } from "lucide-react";
+import { ArrowRight, CheckCircle2, FileSearch, ShieldCheck } from "lucide-react";
 
 import { auth, signIn, signOut } from "@/auth";
+import { GitHubIcon } from "@/components/BrandIcons";
 
 export default async function HomePage() {
   const session = await auth();
@@ -46,7 +47,7 @@ export default async function HomePage() {
                   type="submit"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover"
                 >
-                  <Github className="h-3.5 w-3.5" />
+                  <GitHubIcon className="h-3.5 w-3.5" />
                   Sign in with GitHub
                 </button>
               </form>
@@ -117,7 +118,7 @@ export default async function HomePage() {
                     type="submit"
                     className="inline-flex items-center gap-2 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-5 py-2.5 text-sm font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover"
                   >
-                    <Github className="h-4 w-4" />
+                    <GitHubIcon className="h-4 w-4" />
                     Sign in with GitHub
                   </button>
                 </form>

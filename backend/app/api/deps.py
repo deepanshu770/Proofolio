@@ -9,6 +9,8 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 
+from app.core.logging import bind_request_context
+from app.core.metrics import record_rate_limit_hit
 from app.core.redis_client import get_redis_client
 from app.core.security import SecurityError, verify_access_jwt, verify_internal_secret
 
@@ -52,6 +54,7 @@ async def get_current_candidate(
             detail="Invalid or expired access token.",
         ) from exc
 
+    bind_request_context(candidate_id=str(candidate_uuid))
     return AuthenticatedCandidate(
         candidate_id=candidate_uuid,
         slug=str(payload.get("slug", "")),
@@ -97,6 +100,7 @@ def rate_limit(
             _, current_count = await pipe.execute()
 
             if int(current_count) >= limit:
+                record_rate_limit_hit(action)
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=f"Rate limit exceeded for {action}. Max {limit} requests per {window_seconds // 60} minutes.",

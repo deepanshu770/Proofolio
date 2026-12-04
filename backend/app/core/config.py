@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,6 +47,27 @@ class Settings(BaseSettings):
     # CORS / App URLs
     NEXT_PUBLIC_API_URL: str = "http://localhost:8000"
     FRONTEND_URL: str = "http://localhost:3000"
+
+    # Observability
+    ENVIRONMENT: str = "local"
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: Literal["json", "console"] = "json"
+    METRICS_ENABLED: bool = True
+    METRICS_BEARER_TOKEN: str = ""
+    OTEL_ENABLED: bool = False
+    OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
+    LANGFUSE_ENABLED: bool = False
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: str = ""
+    LANGFUSE_BASE_URL: str = ""
+    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
+
+    # Gemini Token Pricing (USD per 1M tokens)
+    GEMINI_MAIN_INPUT_COST_PER_1M: float = 0.15
+    GEMINI_MAIN_OUTPUT_COST_PER_1M: float = 0.60
+    GEMINI_FAST_INPUT_COST_PER_1M: float = 0.075
+    GEMINI_FAST_OUTPUT_COST_PER_1M: float = 0.30
+    GEMINI_EMBEDDING_COST_PER_1M: float = 0.025
 
 
 @lru_cache(maxsize=1)

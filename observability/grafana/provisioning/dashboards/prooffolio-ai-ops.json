@@ -1,0 +1,301 @@
+{
+  "uid": "prooffolio-ai-ops",
+  "title": "ProofFolio AI-Ops",
+  "tags": ["prooffolio", "rag", "gemini", "observability"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "API Health",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "collapsed": false
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP Request Rate & 5xx Ratio",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Total RPS",
+          "expr": "sum(rate(prooffolio_http_requests_total[5m]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "5xx RPS",
+          "expr": "sum(rate(prooffolio_http_requests_total{status_code=~\"5..\"}[5m]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps" }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "API Latency p50 / p95 by Route",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 10, "x": 8, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "p95 {{method}} {{route}}",
+          "expr": "histogram_quantile(0.95, sum(rate(prooffolio_http_request_duration_seconds_bucket[5m])) by (le, method, route))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "p50 {{method}} {{route}}",
+          "expr": "histogram_quantile(0.50, sum(rate(prooffolio_http_request_duration_seconds_bucket[5m])) by (le, method, route))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Public Rate-Limit Hits",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{endpoint_group}}",
+          "expr": "sum(rate(prooffolio_rate_limit_hits_total[5m])) by (endpoint_group)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps" }
+      }
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "RAG Performance",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 8 },
+      "collapsed": false
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Streaming TTFT (p50 / p95)",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "p95 ({{scope}}, cache={{cache_hit}})",
+          "expr": "histogram_quantile(0.95, sum(rate(prooffolio_rag_ttft_seconds_bucket[5m])) by (le, scope, cache_hit))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "p50 ({{scope}}, cache={{cache_hit}})",
+          "expr": "histogram_quantile(0.50, sum(rate(prooffolio_rag_ttft_seconds_bucket[5m])) by (le, scope, cache_hit))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Retrieval Stage Latency (p95)",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{stage}}",
+          "expr": "histogram_quantile(0.95, sum(rate(prooffolio_rag_retrieval_duration_seconds_bucket[5m])) by (le, stage))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" }
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Redis Cache Hit Ratio",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 4, "x": 12, "y": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Cache Hit %",
+          "expr": "sum(increase(prooffolio_rag_cache_events_total{result=\"hit\"}[1h])) / clamp_min(sum(increase(prooffolio_rag_cache_events_total{result=~\"hit|miss\"}[1h])), 1)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit", "min": 0, "max": 1 }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Grounded Refusal Rate by Reason",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 4, "x": 16, "y": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{reason}}",
+          "expr": "sum(rate(prooffolio_rag_refusals_total[5m])) by (reason)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "ops" }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Top Cosine Similarity (p50 / p10)",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 4, "x": 20, "y": 9 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "p50 ({{scope}})",
+          "expr": "histogram_quantile(0.50, sum(rate(prooffolio_rag_top_cosine_similarity_bucket[15m])) by (le, scope))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "p10 ({{scope}})",
+          "expr": "histogram_quantile(0.10, sum(rate(prooffolio_rag_top_cosine_similarity_bucket[15m])) by (le, scope))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "none", "min": 0, "max": 1 }
+      }
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Gemini Cost & Usage",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 16 },
+      "collapsed": false
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Estimated Gemini Spend (24h)",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 17 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "24h USD",
+          "expr": "sum(increase(prooffolio_llm_estimated_cost_usd_total[24h]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "currencyUSD", "decimals": 4 }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Token Burn by Model & Operation",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 10, "x": 6, "y": 17 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{model}} / {{operation}} ({{token_type}})",
+          "expr": "sum(rate(prooffolio_llm_tokens_total[5m])) by (model, operation, token_type)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Gemini Errors by Category",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 17 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{model}} / {{operation}} ({{error_type}})",
+          "expr": "sum(increase(prooffolio_llm_errors_total[5m])) by (model, operation, error_type)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" }
+      }
+    },
+    {
+      "id": 15,
+      "type": "row",
+      "title": "Ingestion & Security",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 },
+      "collapsed": false
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Ingestion Throughput & Outcomes",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 25 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{source_type}} ({{status}})",
+          "expr": "sum(increase(prooffolio_ingestion_jobs_total[15m])) by (source_type, status)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" }
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Ingestion Duration p95",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 25 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{source_type}}",
+          "expr": "histogram_quantile(0.95, sum(rate(prooffolio_ingestion_duration_seconds_bucket[15m])) by (le, source_type))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s" }
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Prompt-Injection Flags",
+      "datasource": { "type": "prometheus", "uid": "prooffolio-prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 25 },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{source_type}} ({{severity}})",
+          "expr": "sum(increase(prooffolio_prompt_injection_flags_total[15m])) by (source_type, severity)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short" }
+      }
+    }
+  ]
+}

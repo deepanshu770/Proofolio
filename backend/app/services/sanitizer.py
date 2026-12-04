@@ -1,6 +1,12 @@
 import re
 from typing import Any
 
+from app.core.logging import get_logger
+from app.core.metrics import record_prompt_injection
+from app.core.tracing import get_tracer
+
+logger = get_logger(__name__)
+
 # Invisible formatting, zero-width, and directional override characters
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]")
 
@@ -82,7 +88,10 @@ _DIRECTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 _EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
 
 
-def sanitize_text(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
+def sanitize_text(
+    raw_text: str,
+    source_type: str = "unknown",
+) -> tuple[str, list[dict[str, Any]]]:
     """Strip hidden characters/comments and redact prompt-injection directives.
 
     Returns (cleaned_text, flags_list) where flags_list contains structured
@@ -159,4 +168,30 @@ def sanitize_text(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
 
     cleaned = "\n".join(cleaned_lines)
     cleaned = _EXCESS_BLANK_LINES_RE.sub("\n\n", cleaned).strip()
+
+    with get_tracer().observe(
+        "guardrail",
+        "sanitize-untrusted-content",
+        input_data={"source_type": source_type, "char_count": len(raw_text)},
+    ) as guardrail_obs:
+        for flag in flags:
+            flag_type = str(flag.get("type", "unknown"))
+            severity = "high" if flag_type == "prompt_injection_directive" else "medium"
+            record_prompt_injection(source_type, severity)
+            logger.warning(
+                "prompt_injection_detected",
+                source_type=source_type,
+                flag_type=flag_type,
+                rule=flag.get("rule"),
+                severity=severity,
+            )
+        guardrail_obs.update(
+            output={
+                "flagged": bool(flags),
+                "flag_count": len(flags),
+                "flag_types": sorted({str(f.get("type", "unknown")) for f in flags}),
+            },
+            level="WARNING" if flags else "DEFAULT",
+        )
+
     return cleaned, flags

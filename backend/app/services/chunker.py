@@ -1,9 +1,10 @@
 import math
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
-from app.schemas.portfolio import CandidatePortfolioSchema
+from app.schemas.portfolio import CandidatePortfolioSchema, ExperienceItem
 from app.services.parser import ParsedPage
 
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
@@ -154,6 +155,81 @@ def _window_blocks(text: str, max_tokens: int, overlap_tokens: int) -> list[str]
     return chunks
 
 
+_MONTH_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_DATE_TOKEN_RE = re.compile(
+    r"\b(?:(jan|january|feb|february|mar|march|apr|april|may|jun|june|"
+    r"jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+)?(19\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_PRESENT_RE = re.compile(r"\b(?:present|current|now|till\s+date|ongoing)\b", re.IGNORECASE)
+
+
+def _parse_period_months(period: str) -> int | None:
+    """Compute inclusive month duration for an experience Period string when unambiguous."""
+    if not period:
+        return None
+    matches = list(_DATE_TOKEN_RE.finditer(period))
+    if not matches:
+        return None
+
+    start_m = _MONTH_MAP.get((matches[0].group(1) or "").lower(), 1)
+    start_y = int(matches[0].group(2))
+    start_idx = start_y * 12 + (start_m - 1)
+
+    if len(matches) >= 2:
+        end_m = _MONTH_MAP.get((matches[1].group(1) or "").lower(), 12)
+        end_y = int(matches[1].group(2))
+        end_idx = end_y * 12 + (end_m - 1)
+    elif _PRESENT_RE.search(period):
+        now = datetime.now(UTC)
+        end_idx = now.year * 12 + (now.month - 1)
+    else:
+        return None
+
+    if end_idx < start_idx:
+        return None
+    return (end_idx - start_idx) + 1
+
+
+def _summarize_experience_timeline(experience: list[ExperienceItem]) -> str:
+    """Render a deterministic work-experience timeline & duration summary for RAG."""
+    if not experience:
+        return ""
+    lines = ["Work Experience Timeline:"]
+    total_months = 0
+    parsed_all = True
+    for exp in experience:
+        months = _parse_period_months(exp.period)
+        if months is not None:
+            total_months += months
+            lines.append(f"- {exp.role} at {exp.company} ({exp.period}, ~{months} months)")
+        else:
+            parsed_all = False
+            lines.append(f"- {exp.role} at {exp.company} ({exp.period})")
+
+    if parsed_all and total_months > 0:
+        years = total_months / 12.0
+        lines.append(
+            f"Total Listed Work Experience Duration ({len(experience)} "
+            f"{'role' if len(experience) == 1 else 'roles'}): "
+            f"~{total_months} months (~{years:.1f} years)"
+        )
+    return "\n".join(lines)
+
+
 def chunk_resume(
     profile: CandidatePortfolioSchema,
     sanitized_pages: list[ParsedPage] | None = None,
@@ -170,6 +246,10 @@ def chunk_resume(
         summary_parts.append(f"Location: {profile.location}")
     if profile.summary:
         summary_parts.append(f"Summary: {profile.summary}")
+
+    timeline_text = _summarize_experience_timeline(profile.experience)
+    if timeline_text:
+        summary_parts.append(timeline_text)
 
     link_items = [
         f"{k}: {v}"

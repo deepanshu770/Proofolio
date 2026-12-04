@@ -1,0 +1,66 @@
+groups:
+  - name: prooffolio_ai_ops
+    rules:
+      - alert: ProofFolioHigh5xxRate
+        expr: >
+          sum(rate(prooffolio_http_requests_total{status_code=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(prooffolio_http_requests_total[5m])), 0.001)
+          > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          service: prooffolio-backend
+        annotations:
+          summary: "High 5xx error rate on ProofFolio backend"
+          description: "5xx error ratio exceeded 5% over the last 5 minutes."
+
+      - alert: ProofFolioSlowRAGTTFT
+        expr: >
+          histogram_quantile(
+            0.95,
+            sum(rate(prooffolio_rag_ttft_seconds_bucket[5m])) by (le)
+          ) > 3.0
+        for: 5m
+        labels:
+          severity: warning
+          service: prooffolio-rag
+        annotations:
+          summary: "Slow RAG streaming Time to First Token (TTFT)"
+          description: "p95 RAG streaming TTFT exceeded 3.0s over the last 5 minutes."
+
+      - alert: ProofFolioHighRefusalRate
+        expr: >
+          sum(rate(prooffolio_rag_refusals_total[10m]))
+          /
+          clamp_min(
+            sum(rate(prooffolio_http_requests_total{route=~".*/chat|.*/jd-fit"}[10m])),
+            0.001
+          ) > 0.50
+        for: 10m
+        labels:
+          severity: warning
+          service: prooffolio-rag
+        annotations:
+          summary: "High grounded refusal rate in ProofFolio RAG"
+          description: "More than 50% of RAG chat / JD Fit queries resulted in refusals over 10m."
+
+      - alert: ProofFolioLLMErrorSpike
+        expr: sum(increase(prooffolio_llm_errors_total[5m])) > 5
+        for: 1m
+        labels:
+          severity: critical
+          service: prooffolio-gemini
+        annotations:
+          summary: "Spike in Gemini LLM API errors"
+          description: "More than 5 Gemini errors detected in the last 5 minutes."
+
+      - alert: ProofFolioPromptInjectionBurst
+        expr: sum(increase(prooffolio_prompt_injection_flags_total[5m])) > 3
+        for: 1m
+        labels:
+          severity: warning
+          service: prooffolio-security
+        annotations:
+          summary: "Burst of prompt-injection detections"
+          description: "More than 3 prompt-injection patterns flagged during ingestion in 5 minutes."

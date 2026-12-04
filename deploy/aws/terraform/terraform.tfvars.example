@@ -1,0 +1,27 @@
+# Copy to terraform.tfvars (gitignored) and fill in your secrets before `terraform apply`.
+
+aws_region = "ap-south-1"
+
+# --- Option A: 12-Month Free Tier (t3.micro + private RDS PostgreSQL 16) ---
+instance_type = "t3.micro"
+ec2_arch      = "x86_64"
+enable_rds    = true
+
+# --- Option B: Credit Free Plan (t4g.small all-in-one with local-db container) ---
+# instance_type = "t4g.small"
+# ec2_arch      = "arm64"
+# enable_rds    = false
+
+# Required secrets (or export TF_VAR_gemini_api_key / TF_VAR_auth_github_id / TF_VAR_auth_github_secret)
+gemini_api_key     = "REPLACE_WITH_GEMINI_API_KEY"
+auth_github_id     = "REPLACE_WITH_GITHUB_CLIENT_ID"
+auth_github_secret = "REPLACE_WITH_GITHUB_CLIENT_SECRET"
+
+# Recommended: $1/month Free Tier safety email alert
+budget_alert_email = "you@example.com"
+
+# Optional Langfuse LLM tracing (e.g. Langfuse Cloud)
+langfuse_enabled    = false
+langfuse_base_url   = "https://us.cloud.langfuse.com"
+langfuse_public_key = ""
+langfuse_secret_key = ""

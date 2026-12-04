@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { RecruiterPortfolioWorkspace } from "@/components/RecruiterPortfolioWorkspace";
@@ -13,23 +14,73 @@ function getBackendInternalUrl(): string {
   ).replace(/\/+$/, "");
 }
 
-export default async function PublicPortfolioPage(props: {
-  params: Promise<{ slug: string }>;
-}) {
-  const { slug } = await props.params;
+async function fetchPublicPortfolio(slug: string): Promise<PublicPortfolioResponse | null> {
   const response = await fetch(
     `${getBackendInternalUrl()}/api/public/u/${encodeURIComponent(slug)}`,
     { cache: "no-store" },
   );
 
   if (response.status === 404) {
-    notFound();
+    return null;
   }
 
   if (!response.ok) {
     throw new Error(`Unable to load portfolio (${response.status}).`);
   }
 
-  const portfolio = (await response.json()) as PublicPortfolioResponse;
+  return (await response.json()) as PublicPortfolioResponse;
+}
+
+export async function generateMetadata(props: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await props.params;
+  try {
+    const portfolio = await fetchPublicPortfolio(slug);
+    if (!portfolio) {
+      return {
+        title: "Portfolio Not Found",
+        robots: { index: false, follow: false },
+      };
+    }
+
+    const name = portfolio.profile_json?.full_name || portfolio.github_username || slug;
+    const headline = portfolio.profile_json?.headline;
+    const title = headline ? `${name} — ${headline}` : `${name} — Verified Engineering Portfolio`;
+    const description =
+      portfolio.profile_json?.summary?.slice(0, 200) ||
+      `Explore ${name}'s citation-grounded engineering portfolio, GitHub evidence, and AI Q&A on ProofFolio.`;
+
+    return {
+      title,
+      description,
+      openGraph: {
+        type: "profile",
+        title: `${title} | ProofFolio`,
+        description,
+        url: `/u/${encodeURIComponent(slug)}`,
+      },
+      twitter: {
+        card: "summary",
+        title: `${title} | ProofFolio`,
+        description,
+      },
+    };
+  } catch {
+    return {
+      title: `${slug} — Engineering Portfolio`,
+    };
+  }
+}
+
+export default async function PublicPortfolioPage(props: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await props.params;
+  const portfolio = await fetchPublicPortfolio(slug);
+  if (!portfolio) {
+    notFound();
+  }
+
   return <RecruiterPortfolioWorkspace portfolio={portfolio} />;
 }

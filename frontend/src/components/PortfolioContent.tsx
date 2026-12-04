@@ -1,4 +1,6 @@
-import { Download, ExternalLink, FileText, Github, Globe, Linkedin, Mail, MapPin } from "lucide-react";
+import { Download, ExternalLink, FileText, Globe, Mail, MapPin } from "lucide-react";
+
+import { GitHubIcon, LinkedInIcon } from "@/components/BrandIcons";
 
 import { sanitizeExternalHref } from "@/lib/sse";
 import type { PublicPortfolioResponse } from "@/lib/types";
@@ -50,7 +52,7 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-ledger-ink underline decoration-ledger-outline underline-offset-2 hover:text-ledger-gold-ink"
                 >
-                  <Github className="h-3.5 w-3.5" />
+                  <GitHubIcon className="h-3.5 w-3.5" />
                   GitHub
                 </a>
               )}
@@ -61,7 +63,7 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-ledger-ink underline decoration-ledger-outline underline-offset-2 hover:text-ledger-gold-ink"
                 >
-                  <Linkedin className="h-3.5 w-3.5" />
+                  <LinkedInIcon className="h-3.5 w-3.5" />
                   LinkedIn
                 </a>
               )}
@@ -213,7 +215,7 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 rounded border border-ledger-ink/15 bg-ledger-surface px-2 py-0.5 text-ledger-ink hover:bg-ledger-low"
                           >
-                            <Github className="h-3 w-3" />
+                            <GitHubIcon className="h-3 w-3" />
                             Code
                           </a>
                         )}

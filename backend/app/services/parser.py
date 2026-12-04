@@ -4,7 +4,14 @@ import pymupdf
 import pymupdf4llm
 
 MAX_PDF_SIZE_BYTES = 15 * 1024 * 1024
-ALLOWED_PDF_MIME_TYPES = frozenset({"application/pdf", "application/x-pdf"})
+ALLOWED_PDF_MIME_TYPES = frozenset(
+    {
+        "application/pdf",
+        "application/x-pdf",
+        "application/octet-stream",
+        "binary/octet-stream",
+    }
+)
 
 
 class PDFValidationError(ValueError):
@@ -18,6 +25,14 @@ class ParsedPage:
     page_number: int
     text: str
     raw_text: str = ""
+
+
+def _clean_pdf_text(value: str) -> str:
+    """Strip NUL bytes and invalid UTF-8 surrogates that PostgreSQL UTF-8 rejects."""
+    if not value:
+        return ""
+    no_nul = value.replace("\x00", "")
+    return no_nul.encode("utf-8", errors="ignore").decode("utf-8").strip()
 
 
 def validate_pdf_bytes(
@@ -38,8 +53,14 @@ def validate_pdf_bytes(
             raise PDFValidationError(
                 f"Unsupported MIME type '{normalized_mime}'. Only PDF is allowed."
             )
+        if normalized_mime in {"application/octet-stream", "binary/octet-stream"} and not (
+            filename and filename.strip().lower().endswith(".pdf")
+        ):
+            raise PDFValidationError(
+                "Generic binary MIME type requires a .pdf filename."
+            )
 
-    if filename and not filename.lower().endswith(".pdf"):
+    if filename and not filename.strip().lower().endswith(".pdf"):
         raise PDFValidationError("Uploaded file must have a .pdf extension.")
 
     if not data.lstrip().startswith(b"%PDF-"):
@@ -51,7 +72,7 @@ def parse_pdf_bytes(
     content_type: str | None = None,
     filename: str | None = None,
 ) -> list[ParsedPage]:
-    """Parse PDF bytes in-memory using PyMuPDF4LLM preserving reading order & page numbers."""
+    """Parse PDF bytes in-memory using PyMuPDF4LLM with plain-text fallback."""
     validate_pdf_bytes(data, content_type=content_type, filename=filename)
 
     try:
@@ -60,19 +81,25 @@ def parse_pdf_bytes(
         raise PDFValidationError(f"Failed to open PDF stream: {exc}") from exc
 
     try:
-        raw_pages = pymupdf4llm.to_markdown(doc, page_chunks=True)
         raw_text_by_page = {
-            idx + 1: doc[idx].get_text("text").strip()
+            idx + 1: _clean_pdf_text(doc[idx].get_text("text"))
             for idx in range(len(doc))
         }
+        try:
+            raw_pages = pymupdf4llm.to_markdown(doc, page_chunks=True)
+        except Exception:  # noqa: BLE001
+            raw_pages = [
+                {"metadata": {"page": page_num}, "text": text}
+                for page_num, text in raw_text_by_page.items()
+            ]
     finally:
         doc.close()
 
     pages: list[ParsedPage] = []
     for idx, page_item in enumerate(raw_pages, start=1):
         metadata = page_item.get("metadata") or {}
-        page_num = int(metadata.get("page_number") or idx)
-        text = (page_item.get("text") or "").strip()
+        page_num = int(metadata.get("page_number") or metadata.get("page") or idx)
+        text = _clean_pdf_text(page_item.get("text") or "")
         raw_text = raw_text_by_page.get(page_num, "")
         if text or raw_text:
             pages.append(
@@ -87,3 +114,21 @@ def parse_pdf_bytes(
         raise PDFValidationError("PDF contains no extractable text.")
 
     return pages
+
+
+def render_pdf_pages_png(
+    data: bytes,
+    max_pages: int = 10,
+    dpi: int = 144,
+) -> list[tuple[int, bytes]]:
+    """Render PDF pages to in-memory PNG bytes for scanned-PDF OCR fallback."""
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    rendered: list[tuple[int, bytes]] = []
+    try:
+        limit = min(len(doc), max(1, max_pages))
+        for idx in range(limit):
+            pix = doc[idx].get_pixmap(dpi=dpi, alpha=False)
+            rendered.append((idx + 1, pix.tobytes("png")))
+    finally:
+        doc.close()
+    return rendered

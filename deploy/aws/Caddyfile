@@ -1,0 +1,43 @@
+{$APP_DOMAIN::80} {
+	encode gzip zstd
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	map "{$CLOUDFRONT_DOMAIN:}" {forwarded_host} {
+		"" {http.request.host}
+		default "{$CLOUDFRONT_DOMAIN:}"
+	}
+
+	# Public API (portfolio read, JD fit, recruiter SSE chat) & health check go directly to FastAPI.
+	# /api/internal/* and /api/candidate/* stay private on the Docker network (called by Next.js SSR/proxy).
+	@backend path /api/public/* /health
+	handle @backend {
+		reverse_proxy backend:8000 {
+			flush_interval -1
+			header_up X-Forwarded-Proto {$PUBLIC_PROTO:https}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 120s
+			}
+		}
+	}
+
+	# Next.js frontend, Auth.js callbacks, and /api/backend/* authenticated proxy.
+	# Uses CLOUDFRONT_DOMAIN when set (CloudFront origin), falling back cleanly to the request Host.
+	handle {
+		reverse_proxy frontend:3000 {
+			flush_interval -1
+			header_up X-Forwarded-Host {forwarded_host}
+			header_up X-Forwarded-Proto {$PUBLIC_PROTO:https}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 120s
+			}
+		}
+	}
+}

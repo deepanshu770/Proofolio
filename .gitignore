@@ -1,7 +1,16 @@
 # Environment & secrets
 .env
 .env.local
+.env.prod
 .env.*.local
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
 
 # Python
 __pycache__/

@@ -29,23 +29,26 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    try {
-      const raw = window.sessionStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          jobDescription?: string;
-          lastAnalyzedJd?: string | null;
-          result?: JDFitResponse | null;
-        };
-        if (typeof parsed.jobDescription === "string") setJobDescription(parsed.jobDescription);
-        if (parsed.lastAnalyzedJd !== undefined) setLastAnalyzedJd(parsed.lastAnalyzedJd);
-        if (parsed.result) setResult(parsed.result);
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.sessionStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            jobDescription?: string;
+            lastAnalyzedJd?: string | null;
+            result?: JDFitResponse | null;
+          };
+          if (typeof parsed.jobDescription === "string") setJobDescription(parsed.jobDescription);
+          if (parsed.lastAnalyzedJd !== undefined) setLastAnalyzedJd(parsed.lastAnalyzedJd);
+          if (parsed.result) setResult(parsed.result);
+        }
+      } catch {
+        // ignore invalid sessionStorage state
+      } finally {
+        setHydrated(true);
       }
-    } catch {
-      // ignore invalid sessionStorage state
-    } finally {
-      setHydrated(true);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [storageKey]);
 
   useEffect(() => {

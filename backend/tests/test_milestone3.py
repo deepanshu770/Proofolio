@@ -476,3 +476,131 @@ async def test_jd_fit_schema_grounding_and_rate_limiter() -> None:
     finally:
         app.dependency_overrides.clear()
         await _cleanup_tenants([cand_a_id, cand_b_id])
+
+
+async def test_holistic_experience_timeline_chunking_and_retrieval() -> None:
+    """Experience timeline helper & holistic retrieval must capture all experience chunks cleanly."""
+    from app.schemas.portfolio import CandidatePortfolioSchema, ExperienceItem
+    from app.services.chunker import _parse_period_months, chunk_resume
+
+    assert _parse_period_months("Jan 2022 – Nov 2022") == 11
+    assert _parse_period_months("2020 - 2022") == 36
+
+    profile = CandidatePortfolioSchema(
+        full_name="Test Engineer",
+        headline="Backend Engineer",
+        summary="Distributed systems builder.",
+        experience=[
+            ExperienceItem(company="Acme Corp", role="Engineer", period="Jan 2022 – Nov 2022"),
+            ExperienceItem(company="Beta Labs", role="Senior Engineer", period="Jan 2023 – Dec 2023"),
+        ],
+    )
+    chunks = chunk_resume(profile)
+    summary_chunk = next(c for c in chunks if c.section_label == "Resume: Summary & Skills")
+    assert "Work Experience Timeline:" in summary_chunk.content
+    assert "~23 months (~1.9 years)" in summary_chunk.content
+
+    cand_a_id = uuid.uuid4()
+    cand_b_id = uuid.uuid4()
+    doc_a_id = uuid.uuid4()
+    doc_b_id = uuid.uuid4()
+    exp1_id = uuid.uuid4()
+    exp2_id = uuid.uuid4()
+
+    async with AsyncSessionLocal() as session:
+        session.add_all(
+            [
+                Candidate(
+                    id=cand_a_id,
+                    github_id=f"gh-hol-a-{uuid.uuid4().hex[:8]}",
+                    github_username=f"hol-a-{uuid.uuid4().hex[:6]}",
+                    slug=f"hol-a-{uuid.uuid4().hex[:6]}",
+                    is_published=True,
+                ),
+                Candidate(
+                    id=cand_b_id,
+                    github_id=f"gh-hol-b-{uuid.uuid4().hex[:8]}",
+                    github_username=f"hol-b-{uuid.uuid4().hex[:6]}",
+                    slug=f"hol-b-{uuid.uuid4().hex[:6]}",
+                    is_published=False,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                Document(
+                    id=doc_a_id,
+                    candidate_id=cand_a_id,
+                    source_type="resume",
+                    title="Resume A",
+                    status="indexed",
+                ),
+                Document(
+                    id=doc_b_id,
+                    candidate_id=cand_b_id,
+                    source_type="resume",
+                    title="Resume B",
+                    status="indexed",
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                Chunk(
+                    id=exp1_id,
+                    candidate_id=cand_a_id,
+                    document_id=doc_a_id,
+                    source_type="resume",
+                    section_label="Resume: Experience - Acme Corp (Engineer)",
+                    content="Company: Acme Corp\nRole: Engineer\nPeriod: Jan 2022 – Nov 2022",
+                    token_count=15,
+                    embedding=_unit_vec(0),
+                    metadata_json={"entity_type": "experience"},
+                ),
+                Chunk(
+                    id=exp2_id,
+                    candidate_id=cand_a_id,
+                    document_id=doc_a_id,
+                    source_type="resume",
+                    section_label="Resume: Experience - Beta Labs (Senior Engineer)",
+                    content="Company: Beta Labs\nRole: Senior Engineer\nPeriod: Jan 2023 – Dec 2023",
+                    token_count=15,
+                    embedding=_unit_vec(5),
+                    metadata_json={"entity_type": "experience"},
+                ),
+                Chunk(
+                    id=uuid.uuid4(),
+                    candidate_id=cand_b_id,
+                    document_id=doc_b_id,
+                    source_type="resume",
+                    section_label="Resume: Experience - Secret Corp",
+                    content="Company: Secret Corp\nRole: Principal\nPeriod: Jan 2018 – Dec 2025",
+                    token_count=15,
+                    embedding=_unit_vec(0),
+                    metadata_json={"entity_type": "experience"},
+                ),
+            ]
+        )
+        await session.commit()
+
+    fake_gemini = _FakeRAGGeminiService()
+    try:
+        async with AsyncSessionLocal() as session:
+            # top_k=1 would miss exp2_id (orthogonal _unit_vec(5)), holistic lookup appends exp2_id for A only
+            results = await hybrid_retrieve(
+                session=session,
+                candidate_id=cand_a_id,
+                query="How many years of experience does the candidate have?",
+                scope="all",
+                top_k=1,
+                gemini_service=fake_gemini,
+                allow_holistic_expansion=True,
+            )
+        returned_ids = {c.chunk_id for c in results}
+        assert exp1_id in returned_ids
+        assert exp2_id in returned_ids
+        assert all("Secret Corp" not in c.content for c in results)
+    finally:
+        await _cleanup_tenants([cand_a_id, cand_b_id])

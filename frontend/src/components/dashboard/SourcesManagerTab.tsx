@@ -1,15 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertTriangle,
   FileUp,
-  Github,
   Loader2,
   RefreshCw,
   Trash2,
   X,
 } from "lucide-react";
+
+import { GitHubIcon } from "@/components/BrandIcons";
 
 import type { DocumentResponse, GitHubRepoItem } from "@/lib/types";
 
@@ -39,6 +40,7 @@ export function SourcesManagerTab({
   const [pdfTitle, setPdfTitle] = useState("");
   const [linkedProject, setLinkedProject] = useState("");
   const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
   const [repoModalOpen, setRepoModalOpen] = useState(false);
   const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
@@ -48,6 +50,12 @@ export function SourcesManagerTab({
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const existingResume = documents.find((d) => d.source_type === "resume") ?? null;
+  const resumeInFlight = documents.some(
+    (d) => d.source_type === "resume" && (d.status === "queued" || d.status === "parsing"),
+  );
+  const resumeBusy = uploadingResume || resumeInFlight;
 
   const handleResumeUpload = async (file: File | null) => {
     if (!file) return;
@@ -76,14 +84,31 @@ export function SourcesManagerTab({
 
   const handleSupportingPdfUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pdfFile || !pdfTitle.trim()) return;
-    setUploadingPdf(true);
     setErrorMsg(null);
     setInfoMsg(null);
+
+    if (!pdfFile) {
+      setErrorMsg("Please select a PDF file to upload.");
+      return;
+    }
+
+    const effectiveTitle =
+      pdfTitle.trim() ||
+      pdfFile.name
+        .replace(/\.pdf$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+
+    if (!effectiveTitle) {
+      setErrorMsg("Please enter a document title.");
+      return;
+    }
+
+    setUploadingPdf(true);
     try {
       const form = new FormData();
       form.append("source_type", pdfType);
-      form.append("title", pdfTitle.trim());
+      form.append("title", effectiveTitle);
       if (linkedProject.trim()) {
         form.append("linked_project_name", linkedProject.trim());
       }
@@ -94,13 +119,21 @@ export function SourcesManagerTab({
         body: form,
       });
       if (!resp.ok) {
-        const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || "PDF upload failed.");
+        const body = (await resp.json().catch(() => null)) as {
+          detail?: string | Array<{ msg?: string }>;
+        } | null;
+        const detailMsg = Array.isArray(body?.detail)
+          ? body.detail.map((item) => item?.msg).filter(Boolean).join(", ")
+          : body?.detail;
+        throw new Error(detailMsg || `PDF upload failed (${resp.status}).`);
       }
       setPdfTitle("");
       setLinkedProject("");
       setPdfFile(null);
-      setInfoMsg("Document queued for parsing and embedding.");
+      if (pdfInputRef.current) {
+        pdfInputRef.current.value = "";
+      }
+      setInfoMsg(`"${effectiveTitle}" queued for parsing and indexing.`);
       await onRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "PDF upload failed.");
@@ -192,23 +225,47 @@ export function SourcesManagerTab({
           </div>
           <h2 className="mt-1 text-sm font-semibold text-ledger-ink">Resume PDF</h2>
           <p className="mt-1 text-xs leading-relaxed text-ledger-muted">
-            Extracts structured profile JSON and indexes entity chunks. Max 15 MB.
+            Extracts structured profile JSON and indexes entity chunks. Max 15 MB.{" "}
+            {existingResume && !resumeInFlight
+              ? "Uploading a new resume replaces your previous resume and parsed profile."
+              : ""}
           </p>
-          <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-ledger-outline bg-ledger-canvas px-4 py-6 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-low">
-            {uploadingResume ? (
+          <label
+            className={`mt-4 flex items-center justify-center gap-2 rounded-lg border border-dashed border-ledger-outline bg-ledger-canvas px-4 py-6 text-xs font-semibold text-ledger-ink transition ${
+              resumeBusy ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-ledger-low"
+            }`}
+          >
+            {resumeBusy ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <FileUp className="h-4 w-4 text-ledger-gold-ink" />
             )}
-            <span>{uploadingResume ? "Uploading..." : "Choose Resume PDF"}</span>
+            <span>
+              {uploadingResume
+                ? "Uploading..."
+                : resumeInFlight
+                  ? "Parsing Resume..."
+                  : existingResume
+                    ? "Replace Resume PDF"
+                    : "Choose Resume PDF"}
+            </span>
             <input
               type="file"
               accept="application/pdf,.pdf"
-              disabled={uploadingResume}
+              disabled={resumeBusy}
               className="hidden"
-              onChange={(e) => void handleResumeUpload(e.target.files?.[0] ?? null)}
+              onChange={(e) => {
+                const selectedFile = e.target.files?.[0] ?? null;
+                e.currentTarget.value = "";
+                void handleResumeUpload(selectedFile);
+              }}
             />
           </label>
+          {resumeInFlight && (
+            <p className="mt-2 text-[11px] text-ledger-warn">
+              One resume can be parsed at a time. Wait until indexing finishes before uploading another.
+            </p>
+          )}
         </section>
 
         {/* Supporting PDF Upload */}
@@ -217,7 +274,11 @@ export function SourcesManagerTab({
             02 • Supporting Docs
           </div>
           <h2 className="mt-1 text-sm font-semibold text-ledger-ink">Research & Project PDFs</h2>
-          <form onSubmit={(e) => void handleSupportingPdfUpload(e)} className="mt-3 space-y-2.5">
+          <form
+            noValidate
+            onSubmit={(e) => void handleSupportingPdfUpload(e)}
+            className="mt-3 space-y-2.5"
+          >
             <select
               value={pdfType}
               onChange={(e) =>
@@ -233,8 +294,7 @@ export function SourcesManagerTab({
             </select>
             <input
               type="text"
-              required
-              placeholder="Document Title"
+              placeholder="Document Title (auto-filled from PDF)"
               value={pdfTitle}
               onChange={(e) => setPdfTitle(e.target.value)}
               className="w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-2.5 py-1.5 text-xs text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold"
@@ -252,20 +312,52 @@ export function SourcesManagerTab({
                 <option key={name} value={name} />
               ))}
             </datalist>
-            <input
-              type="file"
-              accept="application/pdf,.pdf"
-              required
-              onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
-              className="block w-full text-xs text-ledger-muted"
-            />
+            <label
+              className={`flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-ledger-outline bg-ledger-canvas px-3 py-3 text-xs font-medium text-ledger-ink transition hover:bg-ledger-low ${
+                uploadingPdf ? "cursor-not-allowed opacity-60" : ""
+              }`}
+            >
+              <FileUp className="h-4 w-4 shrink-0 text-ledger-gold-ink" />
+              <span className="truncate">
+                {pdfFile
+                  ? `${pdfFile.name} (${Math.max(1, Math.round(pdfFile.size / 1024))} KB)`
+                  : "Choose Research / Project PDF"}
+              </span>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                disabled={uploadingPdf}
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0] ?? null;
+                  if (chosen && chosen.size > 15 * 1024 * 1024) {
+                    setErrorMsg("PDF exceeds the maximum allowed size of 15 MB.");
+                    e.currentTarget.value = "";
+                    setPdfFile(null);
+                    return;
+                  }
+                  setErrorMsg(null);
+                  setPdfFile(chosen);
+                  if (chosen && !pdfTitle.trim()) {
+                    const inferredTitle = chosen.name
+                      .replace(/\.pdf$/i, "")
+                      .replace(/[_-]+/g, " ")
+                      .trim();
+                    if (inferredTitle) {
+                      setPdfTitle(inferredTitle.slice(0, 255));
+                    }
+                  }
+                }}
+                className="hidden"
+              />
+            </label>
             <button
               type="submit"
-              disabled={uploadingPdf || !pdfFile || !pdfTitle.trim()}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-low disabled:opacity-50"
+              disabled={uploadingPdf}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-3 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover disabled:opacity-50"
             >
               {uploadingPdf && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              Upload & Index PDF
+              {uploadingPdf ? "Uploading PDF..." : "Upload & Index PDF"}
             </button>
           </form>
         </section>
@@ -286,7 +378,7 @@ export function SourcesManagerTab({
             onClick={() => void openGithubModal()}
             className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2.5 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover"
           >
-            <Github className="h-4 w-4" />
+            <GitHubIcon className="h-4 w-4" />
             Sync GitHub Repos
           </button>
         </section>

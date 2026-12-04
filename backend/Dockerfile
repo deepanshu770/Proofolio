@@ -15,11 +15,14 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 COPY pyproject.toml ./
-RUN pip install --upgrade pip && \
-    python -c "import tomllib, subprocess; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call(['pip', 'install', *deps])"
+RUN python -c "import tomllib, subprocess; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call(['pip', 'install', '--no-cache-dir', '--no-compile', *deps])"
 
 COPY app ./app
-RUN pip install --no-deps .
+RUN pip install --no-cache-dir --no-compile --no-deps . && \
+    pip uninstall -y pip setuptools wheel >/dev/null 2>&1 || true && \
+    find /opt/venv -type d -name "__pycache__" -prune -exec rm -rf {} + && \
+    find /opt/venv/lib/python*/site-packages -maxdepth 3 -type d \( -name "tests" -o -name "test" \) -prune -exec rm -rf {} + && \
+    find /opt/venv/lib/python*/site-packages/botocore/data -mindepth 1 -maxdepth 1 -type d ! -name "s3" ! -name "sts" -exec rm -rf {} +
 
 FROM python:3.12-slim AS runtime
 

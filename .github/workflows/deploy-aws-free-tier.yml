@@ -1,0 +1,118 @@
+name: Deploy ProofFolio (AWS Free Tier)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "EC2 CPU architecture (linux/amd64 for t2/t3.micro, linux/arm64 for t4g.small)"
+        required: true
+        default: "linux/amd64"
+        type: choice
+        options:
+          - linux/amd64
+          - linux/arm64
+      use_local_db:
+        description: "Enable local Postgres container on EC2 (--profile local-db). Leave false when using RDS."
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+  ECR_BACKEND_REPO: ${{ vars.ECR_BACKEND_REPO || 'prooffolio-backend' }}
+  ECR_FRONTEND_REPO: ${{ vars.ECR_FRONTEND_REPO || 'prooffolio-frontend' }}
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up QEMU and Docker Buildx
+        uses: docker/setup-qemu-action@v3
+        if: inputs.platform == 'linux/arm64'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          platforms: ${{ inputs.platform }}
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_BACKEND_REPO }}:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_BACKEND_REPO }}:latest
+          cache-from: type=gha,scope=backend-${{ inputs.platform }}
+          cache-to: type=gha,mode=max,scope=backend-${{ inputs.platform }}
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          platforms: ${{ inputs.platform }}
+          push: true
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPO }}:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPO }}:latest
+          cache-from: type=gha,scope=frontend-${{ inputs.platform }}
+          cache-to: type=gha,mode=max,scope=frontend-${{ inputs.platform }}
+
+      - name: Deploy to EC2 via AWS SSM (no SSH required)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          USE_LOCAL_DB: ${{ inputs.use_local_db }}
+        run: |
+          PROFILE_FLAG=""
+          if [ "${USE_LOCAL_DB}" = "true" ]; then
+            PROFILE_FLAG="--profile local-db"
+          fi
+
+          COMMAND_ID=$(aws ssm send-command \
+            --region "${AWS_REGION}" \
+            --instance-ids "${EC2_INSTANCE_ID}" \
+            --document-name "AWS-RunShellScript" \
+            --parameters commands="[
+              \"#!/usr/bin/env bash\",
+              \"set -euo pipefail\",
+              \"cd /opt/prooffolio\",
+              \"git pull --ff-only\",
+              \"AWS_REGION=${AWS_REGION} bash deploy/aws/scripts/fetch-ssm-env.sh\",
+              \"aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${REGISTRY}\",
+              \"export BACKEND_IMAGE=${REGISTRY}/${ECR_BACKEND_REPO}:${GITHUB_SHA}\",
+              \"export FRONTEND_IMAGE=${REGISTRY}/${ECR_FRONTEND_REPO}:${GITHUB_SHA}\",
+              \"export ENV_FILE=/opt/prooffolio/.env.prod\",
+              \"docker compose -f deploy/aws/docker-compose.free-tier.yml --env-file /opt/prooffolio/.env.prod ${PROFILE_FLAG} pull\",
+              \"docker compose -f deploy/aws/docker-compose.free-tier.yml --env-file /opt/prooffolio/.env.prod ${PROFILE_FLAG} run --rm backend alembic upgrade head\",
+              \"docker compose -f deploy/aws/docker-compose.free-tier.yml --env-file /opt/prooffolio/.env.prod ${PROFILE_FLAG} up -d --wait --remove-orphans\",
+              \"docker image prune -f\"
+            ]" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "Waiting for SSM command ${COMMAND_ID}..."
+          aws ssm wait command-executed \
+            --region "${AWS_REGION}" \
+            --command-id "${COMMAND_ID}" \
+            --instance-id "${EC2_INSTANCE_ID}"

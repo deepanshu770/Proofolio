@@ -25,16 +25,19 @@ export function RecruiterPortfolioWorkspace({ portfolio }: RecruiterPortfolioWor
   } | null>(null);
 
   useEffect(() => {
-    try {
-      const saved = window.sessionStorage.getItem(tabStorageKey);
-      if (saved === "portfolio" || saved === "jd_fit") {
-        setActiveTab(saved);
+    const timer = window.setTimeout(() => {
+      try {
+        const saved = window.sessionStorage.getItem(tabStorageKey);
+        if (saved === "portfolio" || saved === "jd_fit") {
+          setActiveTab(saved);
+        }
+      } catch {
+        // ignore storage access errors
+      } finally {
+        setTabHydrated(true);
       }
-    } catch {
-      // ignore storage access errors
-    } finally {
-      setTabHydrated(true);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [tabStorageKey]);
 
   useEffect(() => {

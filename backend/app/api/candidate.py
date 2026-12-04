@@ -3,6 +3,7 @@ from typing import Annotated
 from uuid import UUID
 
 import redis.asyncio as aioredis
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthenticatedCandidate, get_current_candidate, get_redis_dependency
 from app.core.database import get_db
+from app.core.logging import get_logger, get_request_context
 from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, decrypt_token
 from app.models.analytics_event import AnalyticsEvent
@@ -43,13 +45,18 @@ from app.services.chat import stream_rag_chat_events
 from app.services.gemini import GeminiService
 from app.services.github_sync import GitHubSyncError, GitHubSyncService, validate_repo_full_name
 from app.services.ingestion import (
+    ResumeAlreadyParsingError,
+    assert_no_active_resume_parse,
     delete_document_and_cascade,
     index_career_insight,
     ingest_github_repo_document,
     ingest_pdf_document,
     ingest_resume_document,
+    replace_previous_resumes_and_queue,
 )
 from app.services.parser import PDFValidationError, validate_pdf_bytes
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/candidate", tags=["candidate"])
 
@@ -183,22 +190,38 @@ async def upload_resume_pdf(
     except PDFValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    try:
+        await assert_no_active_resume_parse(db, current.candidate_id)
+    except ResumeAlreadyParsingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
     doc_id = uuid.uuid4()
     s3_key = f"candidates/{current.candidate_id}/resume/{doc_id}.pdf"
     title = (file.filename or "Resume.pdf")[:255]
 
     await s3.upload_bytes(s3_key, file_bytes, content_type="application/pdf")
 
-    document = Document(
-        id=doc_id,
-        candidate_id=current.candidate_id,
-        source_type="resume",
-        title=title,
-        s3_key=s3_key,
-        status="queued",
-    )
-    db.add(document)
-    await db.commit()
+    try:
+        old_s3_keys = await replace_previous_resumes_and_queue(
+            session=db,
+            candidate_id=current.candidate_id,
+            new_doc_id=doc_id,
+            new_s3_key=s3_key,
+            title=title,
+        )
+    except ResumeAlreadyParsingError as exc:
+        try:
+            await s3.delete_object(s3_key)
+        except (BotoCoreError, ClientError):
+            pass
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    for old_key in old_s3_keys:
+        if old_key != s3_key:
+            try:
+                await s3.delete_object(old_key)
+            except (BotoCoreError, ClientError) as exc:
+                logger.warning("old_resume_s3_cleanup_failed", s3_key=old_key, error=str(exc))
 
     background_tasks.add_task(
         ingest_resume_document,
@@ -209,6 +232,7 @@ async def upload_resume_pdf(
         filename=file.filename,
         gemini_service=gemini,
         s3_service=s3,
+        request_id=get_request_context().get("request_id"),
     )
 
     return DocumentQueuedResponse(
@@ -246,9 +270,16 @@ async def upload_supporting_pdf(
     except PDFValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    clean_title = title.strip()[:255]
+    if not clean_title:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Document title cannot be blank.",
+        )
+
     doc_id = uuid.uuid4()
     s3_key = f"candidates/{current.candidate_id}/{source_type}/{doc_id}.pdf"
-    clean_title = title.strip()[:255]
+    linked_project = (linked_project_name or "").strip()[:255] or None
 
     await s3.upload_bytes(s3_key, file_bytes, content_type="application/pdf")
 
@@ -258,7 +289,7 @@ async def upload_supporting_pdf(
         source_type=source_type,
         title=clean_title,
         s3_key=s3_key,
-        linked_project_name=linked_project_name.strip() if linked_project_name else None,
+        linked_project_name=linked_project,
         status="queued",
     )
     db.add(document)
@@ -275,6 +306,7 @@ async def upload_supporting_pdf(
         filename=file.filename,
         gemini_service=gemini,
         s3_service=s3,
+        request_id=get_request_context().get("request_id"),
     )
 
     return DocumentQueuedResponse(
@@ -439,6 +471,7 @@ async def sync_github_repos(
             encrypted_github_token=candidate.encrypted_github_token,
             gemini_service=gemini,
             github_service=github,
+            request_id=get_request_context().get("request_id"),
         )
 
         queued_documents.append(

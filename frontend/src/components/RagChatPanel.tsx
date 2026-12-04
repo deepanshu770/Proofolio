@@ -43,28 +43,32 @@ export function RagChatPanel({
   const [isStreaming, setIsStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const msgSeqRef = useRef(0);
   const storageKey = `prooffolio:chat:${endpointUrl}`;
 
   useEffect(() => {
-    try {
-      const raw = window.sessionStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          scope?: ChatScope;
-          input?: string;
-          messages?: ChatMessage[];
-        };
-        if (parsed.scope) setScope(parsed.scope);
-        if (typeof parsed.input === "string") setInput(parsed.input);
-        if (Array.isArray(parsed.messages)) {
-          setMessages(parsed.messages.filter((m) => m.role === "user" || Boolean(m.content)));
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.sessionStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            scope?: ChatScope;
+            input?: string;
+            messages?: ChatMessage[];
+          };
+          if (parsed.scope) setScope(parsed.scope);
+          if (typeof parsed.input === "string") setInput(parsed.input);
+          if (Array.isArray(parsed.messages)) {
+            setMessages(parsed.messages.filter((m) => m.role === "user" || Boolean(m.content)));
+          }
         }
+      } catch {
+        // ignore invalid sessionStorage state
+      } finally {
+        setHydrated(true);
       }
-    } catch {
-      // ignore invalid sessionStorage state
-    } finally {
-      setHydrated(true);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [storageKey]);
 
   useEffect(() => {
@@ -89,8 +93,10 @@ export function RagChatPanel({
 
     setErrorMsg(null);
     setInput("");
-    const userMsgId = `u-${Date.now()}`;
-    const assistantMsgId = `a-${Date.now() + 1}`;
+    msgSeqRef.current += 1;
+    const seq = msgSeqRef.current;
+    const userMsgId = `u-${seq}`;
+    const assistantMsgId = `a-${seq}`;
 
     setMessages((prev) => [
       ...prev,
