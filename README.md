@@ -4,6 +4,12 @@
 
 Static resumes and unverified AI chatbots suffer from two failure modes: recruiters cannot verify depth from bullet points alone, and generic LLMs hallucinate skills or leak prompt injections. ProofFolio turns an engineer's real artifacts—Resume PDF, Career Insights, Research Papers/Project Reports, and GitHub Markdown—into an interactive portfolio (`/u/[slug]`) where **every AI claim links to an exact, inspectable source chunk (`[C1]`, `[C2]`, …)** and **missing evidence triggers a deterministic refusal**.
 
+### Live Deployment (AWS)
+- **Live App:** [https://proofolio.duckdns.org](https://proofolio.duckdns.org)
+- **Interactive Demo:** [https://proofolio.duckdns.org/demo](https://proofolio.duckdns.org/demo)
+- **Health Check:** [https://proofolio.duckdns.org/health](https://proofolio.duckdns.org/health)
+- **Repository:** [https://github.com/deepanshu770/Proofolio](https://github.com/deepanshu770/Proofolio)
+
 ---
 
 ## Core Architecture
@@ -88,7 +94,9 @@ Measured via `python backend/evals/benchmark_rag_vs_long_context.py --dry-run` (
 ## Local Development
 
 ```bash
-# 1. Configure environment variables (GEMINI_API_KEY, GitHub OAuth keys, secrets)
+# 1. Clone the repository and configure environment variables
+git clone https://github.com/deepanshu770/Proofolio.git
+cd Proofolio
 cp .env.example .env
 
 # 2. Start Postgres (pgvector), Redis, MinIO, FastAPI backend, and Next.js frontend
