@@ -4,12 +4,14 @@ import re
 import secrets
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_internal_secret
 from app.core.database import get_db
+from app.core.exceptions import AuthorizationError, ConflictError
 from app.core.security import create_access_jwt, encrypt_token
 from app.models.candidate import Candidate
 from app.schemas.auth import GitHubSyncRequest, GitHubSyncResponse
@@ -36,10 +38,7 @@ async def _allocate_unique_slug(db: AsyncSession, username: str) -> str:
             return candidate_slug
         suffix = secrets.token_hex(2)
         candidate_slug = f"{base[:90]}-{suffix}"
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail="Unable to allocate a unique portfolio slug.",
-    )
+    raise ConflictError("Unable to allocate a unique portfolio slug.")
 
 
 @router.post(
@@ -75,7 +74,11 @@ async def github_sync(
             candidate.email = payload.email
         candidate.encrypted_github_token = encrypted_token
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ConflictError("Candidate account conflict while syncing GitHub profile.") from exc
     await db.refresh(candidate)
 
     access_jwt = create_access_jwt(candidate_id=str(candidate.id), slug=candidate.slug)
@@ -96,10 +99,7 @@ async def dev_auth_bypass(
 ) -> GitHubSyncResponse:
     """Issue a mock candidate session JWT when local development auth bypass is enabled."""
     if not is_dev_auth_bypass_enabled():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Development auth bypass is disabled in this environment.",
-        )
+        raise AuthorizationError("Development auth bypass is disabled in this environment.")
 
     candidate = await upsert_dev_mock_candidate(db)
     access_jwt = create_access_jwt(candidate_id=str(candidate.id), slug=candidate.slug)

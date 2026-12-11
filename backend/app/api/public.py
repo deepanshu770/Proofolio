@@ -3,14 +3,17 @@
 from typing import Annotated
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.candidate import get_gemini_service, get_s3_service
 from app.api.deps import SSE_RESPONSE_HEADERS, get_redis_dependency, rate_limit
 from app.core.database import get_db
+from app.core.exceptions import NotFoundError
+from app.core.logging import get_logger
 from app.core.s3_client import S3StorageService
 from app.models.analytics_event import AnalyticsEvent
 from app.models.candidate import Candidate
@@ -21,6 +24,7 @@ from app.services.chat import stream_rag_chat_events
 from app.services.gemini import GeminiService
 from app.services.jd_analyzer import analyze_job_description
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/api/public", tags=["public"])
 
 chat_rate_limit = rate_limit("public_chat", limit=30, window_seconds=600)
@@ -28,17 +32,14 @@ jd_fit_rate_limit = rate_limit("public_jd_fit", limit=10, window_seconds=600)
 
 
 async def _get_published_candidate(db: AsyncSession, slug: str) -> Candidate:
-    """Fetch a published candidate by slug or raise HTTP 404."""
+    """Fetch a published candidate by slug or raise `NotFoundError`."""
     stmt = select(Candidate).where(
         Candidate.slug == slug,
         Candidate.is_published.is_(True),
     )
     candidate = (await db.execute(stmt)).scalar_one_or_none()
     if candidate is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Published portfolio not found.",
-        )
+        raise NotFoundError("Published portfolio not found.")
     return candidate
 
 
@@ -109,7 +110,15 @@ async def get_public_portfolio(
             was_answered=True,
         )
     )
-    await db.commit()
+    try:
+        await db.commit()
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        logger.warning(
+            "profile_view_analytics_write_failed",
+            candidate_id=str(candidate.id),
+            error=str(exc),
+        )
 
     return PublicPortfolioResponse(
         slug=candidate.slug,

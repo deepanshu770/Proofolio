@@ -17,7 +17,7 @@ function getBackendInternalUrl(): string {
 async function fetchPublicPortfolio(slug: string): Promise<PublicPortfolioResponse | null> {
   const response = await fetch(
     `${getBackendInternalUrl()}/api/public/u/${encodeURIComponent(slug)}`,
-    { cache: "no-store" },
+    { cache: "no-store", signal: AbortSignal.timeout(10000) },
   );
 
   if (response.status === 404) {

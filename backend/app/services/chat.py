@@ -1,5 +1,6 @@
 """Citation-grounded Recruiter RAG Chat streaming service with Redis caching."""
 
+import asyncio
 import hashlib
 import json
 import re
@@ -9,9 +10,11 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+import httpx
 import redis.asyncio as aioredis
 from google.genai.errors import APIError
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
@@ -138,12 +141,20 @@ def _split_trailing_bracket(combined: str) -> tuple[str, str]:
 
 
 async def _get_cached_chat(redis: aioredis.Redis, cache_key: str) -> dict[str, Any] | None:
-    """Fetch and parse a cached RAG chat payload from Redis, failing open on Redis errors."""
+    """Fetch and parse a cached RAG chat payload from Redis, failing open on errors."""
     try:
         cached_raw = await redis.get(cache_key)
-    except RedisError:
+    except RedisError as exc:
+        logger.warning("chat_cache_read_failed", error=str(exc))
         return None
-    return json.loads(cached_raw) if cached_raw else None
+    if not cached_raw:
+        return None
+    try:
+        parsed = json.loads(cached_raw)
+        return parsed if isinstance(parsed, dict) else None
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        logger.warning("chat_cache_corrupt", error=str(exc))
+        return None
 
 
 async def _set_cached_chat(
@@ -164,8 +175,8 @@ async def _set_cached_chat(
             ),
             ex=CHAT_CACHE_TTL_SECONDS,
         )
-    except RedisError:
-        pass
+    except RedisError as exc:
+        logger.warning("chat_cache_write_failed", error=str(exc))
 
 
 async def _log_chat_event(
@@ -176,18 +187,40 @@ async def _log_chat_event(
     cache_hit: bool,
 ) -> None:
     """Persist a recruiter chat query or refusal event to `analytics_events`."""
-    async with AsyncSessionLocal() as session:
-        session.add(
-            AnalyticsEvent(
-                candidate_id=candidate_id,
-                event_type="chat_query" if answered else "chat_refusal",
-                query_text=query[:1000],
-                was_answered=answered,
-                latency_ms=latency_ms,
-                cache_hit=cache_hit,
+    try:
+        async with AsyncSessionLocal() as session:
+            session.add(
+                AnalyticsEvent(
+                    candidate_id=candidate_id,
+                    event_type="chat_query" if answered else "chat_refusal",
+                    query_text=query[:1000],
+                    was_answered=answered,
+                    latency_ms=latency_ms,
+                    cache_hit=cache_hit,
+                )
             )
+            await session.commit()
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "chat_analytics_write_failed",
+            candidate_id=str(candidate_id),
+            error=str(exc),
         )
-        await session.commit()
+
+
+def _safe_chat_error_details(exc: Exception) -> tuple[str, str]:
+    """Map internal retrieval/generation exceptions to safe SSE error codes and messages."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "gateway_timeout", "The AI assistant timed out. Please retry."
+    if isinstance(exc, APIError):
+        if getattr(exc, "code", None) == 429:
+            return "ai_rate_limited", "AI service is temporarily rate-limited. Please retry shortly."
+        return "ai_service_unavailable", "Temporarily unable to generate an answer. Please retry."
+    if isinstance(exc, GeminiServiceError):
+        return "ai_service_unavailable", "Temporarily unable to generate an answer. Please retry."
+    if isinstance(exc, SQLAlchemyError):
+        return "retrieval_unavailable", "Knowledge retrieval is temporarily unavailable. Please retry."
+    return "internal_error", "Unable to complete response right now. Please retry."
 
 
 async def _finalize_chat_turn(
@@ -228,6 +261,41 @@ async def _finalize_chat_turn(
     trace.update(**trace_kwargs)
 
     return _format_sse("done", {"latency_ms": latency_ms, "cache_hit": cache_hit, "answered": answered})
+
+
+async def _emit_chat_error_frames(
+    *,
+    trace: Any,
+    candidate_id: UUID,
+    query: str,
+    collected_parts: list[str],
+    start: float,
+    ttft_s: float | None,
+    exc: Exception,
+) -> list[str]:
+    """Build SSE `error` and `done` frames when retrieval or generation fails."""
+    err_code, safe_msg = _safe_chat_error_details(exc)
+    partial = bool(collected_parts)
+    if partial:
+        safe_msg = "Response interrupted before completion. Please retry."
+
+    error_frame = _format_sse(
+        "error",
+        {"code": err_code, "message": safe_msg, "partial": partial},
+    )
+    done_frame = await _finalize_chat_turn(
+        trace=trace,
+        candidate_id=candidate_id,
+        query=query,
+        answer="".join(collected_parts),
+        answered=False,
+        cache_hit=False,
+        start=start,
+        log_analytics=False,
+        ttft_s=ttft_s,
+        error=exc,
+    )
+    return [error_frame, done_frame]
 
 
 async def stream_rag_chat_events(
@@ -286,17 +354,39 @@ async def stream_rag_chat_events(
             return
 
         refusal_reasons: list[str] = []
-        async with AsyncSessionLocal() as session:
-            chunks = await hybrid_retrieve(
-                session=session,
+        try:
+            async with AsyncSessionLocal() as session:
+                chunks = await hybrid_retrieve(
+                    session=session,
+                    candidate_id=candidate_id,
+                    query=query,
+                    scope=scope,
+                    top_k=5,
+                    gemini_service=gemini,
+                    refusal_reason_out=refusal_reasons,
+                    allow_holistic_expansion=True,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err_code, _ = _safe_chat_error_details(exc)
+            logger.exception(
+                "chat_retrieval_failed",
+                candidate_id=str(candidate_id),
+                error_code=err_code,
+                error=str(exc),
+            )
+            for frame in await _emit_chat_error_frames(
+                trace=trace,
                 candidate_id=candidate_id,
                 query=query,
-                scope=scope,
-                top_k=5,
-                gemini_service=gemini,
-                refusal_reason_out=refusal_reasons,
-                allow_holistic_expansion=True,
-            )
+                collected_parts=[],
+                start=start,
+                ttft_s=None,
+                exc=exc,
+            ):
+                yield frame
+            return
 
         if not chunks:
             refusal_reason = refusal_reasons[0] if refusal_reasons else "below_threshold"
@@ -342,23 +432,49 @@ async def stream_rag_chat_events(
                         _observe_ttft()
                         collected_parts.append(safe_delta)
                         yield _format_sse("token", {"delta": safe_delta})
-        except (APIError, GeminiServiceError) as exc:
-            if not collected_parts:
-                err_text = f"Temporarily unable to generate answer ({exc}). Please retry."
-                _observe_ttft()
-                yield _format_sse("token", {"delta": err_text})
-                yield await _finalize_chat_turn(
-                    trace=trace,
-                    candidate_id=candidate_id,
-                    query=query,
-                    answer=err_text,
-                    answered=False,
-                    cache_hit=False,
-                    start=start,
-                    log_analytics=False,
-                    error=exc,
-                )
-                return
+        except asyncio.CancelledError:
+            raise
+        except (APIError, GeminiServiceError, TimeoutError, httpx.HTTPError) as exc:
+            err_code, _ = _safe_chat_error_details(exc)
+            logger.error(
+                "chat_stream_generation_failed",
+                candidate_id=str(candidate_id),
+                error_code=err_code,
+                partial=bool(collected_parts),
+                error=str(exc),
+            )
+            _observe_ttft()
+            for frame in await _emit_chat_error_frames(
+                trace=trace,
+                candidate_id=candidate_id,
+                query=query,
+                collected_parts=collected_parts,
+                start=start,
+                ttft_s=ttft_s if ttft_recorded else None,
+                exc=exc,
+            ):
+                yield frame
+            return
+        except Exception as exc:
+            err_code, _ = _safe_chat_error_details(exc)
+            logger.exception(
+                "chat_stream_unexpected_error",
+                candidate_id=str(candidate_id),
+                error_code=err_code,
+                partial=bool(collected_parts),
+            )
+            _observe_ttft()
+            for frame in await _emit_chat_error_frames(
+                trace=trace,
+                candidate_id=candidate_id,
+                query=query,
+                collected_parts=collected_parts,
+                start=start,
+                ttft_s=ttft_s if ttft_recorded else None,
+                exc=exc,
+            ):
+                yield frame
+            return
 
         if pending_bracket:
             safe_tail = _filter_invalid_citations(pending_bracket, valid_ids)

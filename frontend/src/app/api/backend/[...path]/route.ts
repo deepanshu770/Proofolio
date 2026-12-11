@@ -31,7 +31,10 @@ async function proxyRequest(
   const session = await getServerSession();
   if (!session?.backendJwt) {
     return NextResponse.json(
-      { detail: "Authentication required." },
+      {
+        detail: "Authentication required.",
+        error: { code: "unauthorized", message: "Authentication required.", request_id: requestId },
+      },
       { status: 401, headers: { "X-Request-ID": requestId } },
     );
   }
@@ -40,7 +43,10 @@ async function proxyRequest(
   const targetPath = buildTargetPath(path);
   if (!targetPath) {
     return NextResponse.json(
-      { detail: "Invalid backend proxy path." },
+      {
+        detail: "Invalid backend proxy path.",
+        error: { code: "bad_request", message: "Invalid backend proxy path.", request_id: requestId },
+      },
       { status: 400, headers: { "X-Request-ID": requestId } },
     );
   }
@@ -84,9 +90,21 @@ async function proxyRequest(
       headers: responseHeaders,
     });
   } catch (err) {
+    const isTimeout =
+      err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+    const status = isTimeout ? 504 : 502;
+    const code = isTimeout ? "gateway_timeout" : "bad_gateway";
+    const message = isTimeout
+      ? "Upstream backend service timed out."
+      : "Upstream backend service is unavailable.";
+
+    console.error("Backend proxy error", { requestId, targetPath, error: err });
     return NextResponse.json(
-      { detail: err instanceof Error ? err.message : "Backend proxy request failed." },
-      { status: 502, headers: { "X-Request-ID": requestId } },
+      {
+        detail: message,
+        error: { code, message, request_id: requestId },
+      },
+      { status, headers: { "X-Request-ID": requestId } },
     );
   }
 }

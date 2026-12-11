@@ -5,6 +5,11 @@ from dataclasses import dataclass
 import pymupdf
 import pymupdf4llm
 
+from app.core.exceptions import BadRequestError
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
 MAX_PDF_SIZE_BYTES = 15 * 1024 * 1024
 ALLOWED_PDF_MIME_TYPES = frozenset(
     {
@@ -16,8 +21,11 @@ ALLOWED_PDF_MIME_TYPES = frozenset(
 )
 
 
-class PDFValidationError(ValueError):
+class PDFValidationError(BadRequestError, ValueError):
     """Raised when an uploaded file fails PDF size, MIME, or parsing checks."""
+
+    default_status_code = 400
+    default_error_code = "pdf_validation_error"
 
 
 @dataclass(frozen=True)
@@ -89,7 +97,8 @@ def parse_pdf_bytes(
         }
         try:
             raw_pages = pymupdf4llm.to_markdown(doc, page_chunks=True)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("pymupdf4llm_fallback_to_plain_text", error=str(exc))
             raw_pages = [
                 {"metadata": {"page": page_num}, "text": text}
                 for page_num, text in raw_text_by_page.items()
@@ -124,7 +133,10 @@ def render_pdf_pages_png(
     dpi: int = 144,
 ) -> list[tuple[int, bytes]]:
     """Render PDF pages to in-memory PNG bytes for scanned-PDF OCR fallback."""
-    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        doc = pymupdf.open(stream=data, filetype="pdf")
+    except Exception as exc:
+        raise PDFValidationError(f"Failed to open PDF stream: {exc}") from exc
     rendered: list[tuple[int, bytes]] = []
     try:
         limit = min(len(doc), max(1, max_pages))

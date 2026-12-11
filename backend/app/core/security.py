@@ -8,10 +8,14 @@ import jwt
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.core.config import get_settings
+from app.core.exceptions import AuthenticationError
 
 
-class SecurityError(ValueError):
+class SecurityError(AuthenticationError, ValueError):
     """Raised when encryption, decryption, or token validation fails."""
+
+    default_status_code = 401
+    default_error_code = "security_error"
 
 
 def _get_fernet() -> Fernet:
@@ -21,7 +25,12 @@ def _get_fernet() -> Fernet:
     try:
         return Fernet(key.encode("utf-8"))
     except (ValueError, TypeError) as exc:
-        raise SecurityError("Invalid GITHUB_TOKEN_ENCRYPTION_KEY configuration.") from exc
+        raise SecurityError(
+            "Server encryption configuration is invalid.",
+            status_code=500,
+            error_code="configuration_error",
+            internal_message=f"Invalid GITHUB_TOKEN_ENCRYPTION_KEY: {exc}",
+        ) from exc
 
 
 def encrypt_token(plaintext: str) -> str:

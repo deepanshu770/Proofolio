@@ -5,19 +5,18 @@ from typing import Annotated, Any
 from uuid import UUID
 
 import redis.asyncio as aioredis
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import (
     APIRouter,
     BackgroundTasks,
     Depends,
     File,
     Form,
-    HTTPException,
     UploadFile,
     status,
 )
 from fastapi.responses import StreamingResponse
 from sqlalchemy import Integer, case, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
@@ -27,7 +26,8 @@ from app.api.deps import (
     get_redis_dependency,
 )
 from app.core.database import get_db
-from app.core.logging import get_request_context
+from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
+from app.core.logging import get_logger, get_request_context
 from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, decrypt_token
 from app.models.analytics_event import AnalyticsEvent
@@ -50,9 +50,8 @@ from app.schemas.candidate import (
 from app.schemas.public import PublicChatRequest
 from app.services.chat import stream_rag_chat_events
 from app.services.gemini import GeminiService
-from app.services.github_sync import GitHubSyncError, GitHubSyncService, validate_repo_full_name
+from app.services.github_sync import GitHubSyncService, validate_repo_full_name
 from app.services.ingestion import (
-    ResumeAlreadyParsingError,
     assert_no_active_resume_parse,
     delete_document_and_cascade,
     delete_s3_objects_best_effort,
@@ -62,8 +61,9 @@ from app.services.ingestion import (
     ingest_resume_document,
     queue_resume_document,
 )
-from app.services.parser import PDFValidationError, validate_pdf_bytes
+from app.services.parser import validate_pdf_bytes
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/api/candidate", tags=["candidate"])
 
 
@@ -83,11 +83,11 @@ def get_github_service() -> GitHubSyncService:
 
 
 async def _load_candidate(db: AsyncSession, candidate_id: UUID) -> Candidate:
-    """Fetch a candidate row by primary key or raise HTTP 404."""
+    """Fetch a candidate row by primary key or raise `NotFoundError`."""
     result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
     candidate = result.scalar_one_or_none()
     if candidate is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate not found.")
+        raise NotFoundError("Candidate not found.")
     return candidate
 
 
@@ -123,28 +123,25 @@ def _to_candidate_me_response(
 async def _read_and_validate_pdf(file: UploadFile) -> bytes:
     """Read an uploaded PDF into memory and validate size, MIME type, extension, and magic bytes."""
     file_bytes = await file.read()
-    try:
-        validate_pdf_bytes(
-            file_bytes,
-            content_type=file.content_type,
-            filename=file.filename,
-        )
-    except PDFValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    validate_pdf_bytes(
+        file_bytes,
+        content_type=file.content_type,
+        filename=file.filename,
+    )
     return file_bytes
 
 
-def _decrypt_candidate_github_token(candidate: Candidate, *, decrypt_error_status: int) -> str:
-    """Decrypt a candidate's stored GitHub OAuth token or raise an appropriate HTTPException."""
+def _decrypt_candidate_github_token(candidate: Candidate) -> str:
+    """Decrypt a candidate's stored GitHub OAuth token or raise a domain error."""
     if not candidate.encrypted_github_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No GitHub OAuth token stored for this candidate.",
-        )
+        raise BadRequestError("No GitHub OAuth token stored for this candidate.")
     try:
         return decrypt_token(candidate.encrypted_github_token)
     except SecurityError as exc:
-        raise HTTPException(status_code=decrypt_error_status, detail=str(exc)) from exc
+        raise BadRequestError(
+            "Stored GitHub OAuth token could not be decrypted. Please sign in with GitHub again.",
+            internal_message=str(exc),
+        ) from exc
 
 
 @router.get("/me", response_model=CandidateMeResponse)
@@ -175,10 +172,7 @@ async def update_profile(
             )
         )
         if conflict.scalar_one_or_none() is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This portfolio slug is already taken.",
-            )
+            raise ConflictError("This portfolio slug is already taken.")
         candidate.slug = payload.slug
 
     if payload.profile_json is not None:
@@ -187,7 +181,11 @@ async def update_profile(
     if payload.is_published is not None:
         candidate.is_published = payload.is_published
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ConflictError("This portfolio slug is already taken.") from exc
     await db.refresh(candidate)
 
     document_counts = await _get_document_counts(db, current.candidate_id)
@@ -209,11 +207,7 @@ async def upload_resume_pdf(
 ) -> DocumentQueuedResponse:
     """Upload a Resume PDF to S3 and queue structured extraction and chunk embedding."""
     file_bytes = await _read_and_validate_pdf(file)
-
-    try:
-        await assert_no_active_resume_parse(db, current.candidate_id)
-    except ResumeAlreadyParsingError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await assert_no_active_resume_parse(db, current.candidate_id)
 
     doc_id = uuid.uuid4()
     s3_key = f"candidates/{current.candidate_id}/resume/{doc_id}.pdf"
@@ -229,12 +223,10 @@ async def upload_resume_pdf(
             new_s3_key=s3_key,
             title=title,
         )
-    except ResumeAlreadyParsingError as exc:
-        try:
-            await s3.delete_object(s3_key)
-        except (BotoCoreError, ClientError):
-            pass
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except Exception:
+        await db.rollback()
+        await delete_s3_objects_best_effort(s3, [s3_key])
+        raise
 
     await delete_s3_objects_best_effort(s3, stale_failed_s3_keys, skip_key=s3_key)
 
@@ -279,10 +271,7 @@ async def upload_supporting_pdf(
 
     clean_title = title.strip()[:255]
     if not clean_title:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Document title cannot be blank.",
-        )
+        raise BadRequestError("Document title cannot be blank.")
 
     doc_id = uuid.uuid4()
     s3_key = f"candidates/{current.candidate_id}/{source_type}/{doc_id}.pdf"
@@ -290,17 +279,22 @@ async def upload_supporting_pdf(
 
     await s3.upload_bytes(s3_key, file_bytes, content_type="application/pdf")
 
-    document = Document(
-        id=doc_id,
-        candidate_id=current.candidate_id,
-        source_type=source_type,
-        title=clean_title,
-        s3_key=s3_key,
-        linked_project_name=linked_project,
-        status="queued",
-    )
-    db.add(document)
-    await db.commit()
+    try:
+        document = Document(
+            id=doc_id,
+            candidate_id=current.candidate_id,
+            source_type=source_type,
+            title=clean_title,
+            s3_key=s3_key,
+            linked_project_name=linked_project,
+            status="queued",
+        )
+        db.add(document)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        await delete_s3_objects_best_effort(s3, [s3_key])
+        raise
 
     background_tasks.add_task(
         ingest_pdf_document,
@@ -364,15 +358,12 @@ async def delete_document(
     s3: Annotated[S3StorageService, Depends(get_s3_service)],
 ) -> None:
     """Delete a candidate document, its S3 object, cascaded chunks, and bump index_version."""
-    try:
-        await delete_document_and_cascade(
-            session=db,
-            candidate_id=current.candidate_id,
-            document_id=doc_id,
-            s3_service=s3,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    await delete_document_and_cascade(
+        session=db,
+        candidate_id=current.candidate_id,
+        document_id=doc_id,
+        s3_service=s3,
+    )
 
 
 @router.get("/github/repos", response_model=list[GitHubRepoItem])
@@ -383,13 +374,8 @@ async def list_github_repos(
 ) -> list[GitHubRepoItem]:
     """List candidate's GitHub repositories using their encrypted OAuth token."""
     candidate = await _load_candidate(db, current.candidate_id)
-    access_token = _decrypt_candidate_github_token(
-        candidate, decrypt_error_status=status.HTTP_502_BAD_GATEWAY
-    )
-    try:
-        return await github.list_repos(access_token)
-    except GitHubSyncError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    access_token = _decrypt_candidate_github_token(candidate)
+    return await github.list_repos(access_token)
 
 
 @router.post(
@@ -407,20 +393,15 @@ async def sync_github_repos(
 ) -> GitHubSyncReposResponse:
     """Queue Markdown ingestion for selected GitHub repos, skipping unchanged SHAs."""
     candidate = await _load_candidate(db, current.candidate_id)
-    access_token = _decrypt_candidate_github_token(
-        candidate, decrypt_error_status=status.HTTP_400_BAD_REQUEST
-    )
+    access_token = _decrypt_candidate_github_token(candidate)
     assert candidate.encrypted_github_token is not None
 
     queued_documents: list[DocumentQueuedResponse] = []
     skipped_repos: list[str] = []
 
     for raw_repo in payload.repos:
-        try:
-            repo_name = validate_repo_full_name(raw_repo)
-            _branch, html_url, latest_sha = await github.get_repo_head(access_token, repo_name)
-        except GitHubSyncError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        repo_name = validate_repo_full_name(raw_repo)
+        _branch, html_url, latest_sha = await github.get_repo_head(access_token, repo_name)
 
         existing_stmt = select(Document).where(
             Document.candidate_id == current.candidate_id,
@@ -564,10 +545,7 @@ async def delete_insight(
     )
     insight = result.scalar_one_or_none()
     if insight is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Career insight not found.",
-        )
+        raise NotFoundError("Career insight not found.")
 
     linked_doc_id = insight.document_id
     await db.delete(insight)
@@ -582,7 +560,11 @@ async def delete_insight(
                 s3_service=s3,
             )
         except LookupError:
-            pass
+            logger.debug(
+                "insight_linked_document_already_absent",
+                insight_id=str(insight_id),
+                document_id=str(linked_doc_id),
+            )
 
 
 async def _fetch_analytics_summary(db: AsyncSession, candidate_id: UUID) -> dict[str, Any]:

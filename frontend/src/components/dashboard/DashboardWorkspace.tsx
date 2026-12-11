@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   Database,
@@ -9,6 +9,7 @@ import {
   FileText,
   Loader2,
   MessageSquareText,
+  RotateCcw,
   ShieldCheck,
   UserCheck,
 } from "lucide-react";
@@ -17,6 +18,7 @@ import { InsightsStudioTab } from "@/components/dashboard/InsightsStudioTab";
 import { ProfileEditorTab } from "@/components/dashboard/ProfileEditorTab";
 import { SandboxAnalyticsTab } from "@/components/dashboard/SandboxAnalyticsTab";
 import { SourcesManagerTab } from "@/components/dashboard/SourcesManagerTab";
+import { fetchJson, getErrorMessage, isAbortError } from "@/lib/api-error";
 import type {
   CandidateAnalyticsResponse,
   CandidateMeResponse,
@@ -45,35 +47,80 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
   const [analytics, setAnalytics] = useState<CandidateAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [partialWarning, setPartialWarning] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (signal?: AbortSignal) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
-      const [meRes, docsRes, insRes, anaRes] = await Promise.all([
-        fetch("/api/backend/candidate/me", { cache: "no-store" }),
-        fetch("/api/backend/candidate/documents", { cache: "no-store" }),
-        fetch("/api/backend/candidate/insights", { cache: "no-store" }),
-        fetch("/api/backend/candidate/analytics", { cache: "no-store" }),
-      ]);
-      if (!meRes.ok) {
-        throw new Error(`Unable to load candidate profile (${meRes.status})`);
-      }
-      setMe((await meRes.json()) as CandidateMeResponse);
-      if (docsRes.ok) setDocuments((await docsRes.json()) as DocumentResponse[]);
-      if (insRes.ok) setInsights((await insRes.json()) as CareerInsightResponse[]);
-      if (anaRes.ok) setAnalytics((await anaRes.json()) as CandidateAnalyticsResponse);
+      const meData = await fetchJson<CandidateMeResponse>("/api/backend/candidate/me", {
+        cache: "no-store",
+        signal,
+        fallbackError: "Unable to load candidate profile.",
+      });
+      setMe(meData);
       setErrorMsg(null);
+
+      const [docsResult, insResult, anaResult] = await Promise.allSettled([
+        fetchJson<DocumentResponse[]>("/api/backend/candidate/documents", {
+          cache: "no-store",
+          signal,
+          fallbackError: "Unable to load documents.",
+        }),
+        fetchJson<CareerInsightResponse[]>("/api/backend/candidate/insights", {
+          cache: "no-store",
+          signal,
+          fallbackError: "Unable to load career insights.",
+        }),
+        fetchJson<CandidateAnalyticsResponse>("/api/backend/candidate/analytics", {
+          cache: "no-store",
+          signal,
+          fallbackError: "Unable to load analytics.",
+        }),
+      ]);
+
+      const failedSections: string[] = [];
+      if (docsResult.status === "fulfilled") {
+        setDocuments(docsResult.value);
+      } else if (!isAbortError(docsResult.reason)) {
+        failedSections.push("documents");
+      }
+      if (insResult.status === "fulfilled") {
+        setInsights(insResult.value);
+      } else if (!isAbortError(insResult.reason)) {
+        failedSections.push("insights");
+      }
+      if (anaResult.status === "fulfilled") {
+        setAnalytics(anaResult.value);
+      } else if (!isAbortError(anaResult.reason)) {
+        failedSections.push("analytics");
+      }
+
+      setPartialWarning(
+        failedSections.length > 0
+          ? `Some workspace sections failed to refresh (${failedSections.join(", ")}).`
+          : null,
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load dashboard data.");
+      if (!isAbortError(err)) {
+        setErrorMsg(getErrorMessage(err, "Failed to load dashboard data."));
+      }
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadAll();
+      void loadAll(controller.signal);
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [loadAll]);
 
   // Poll while any document is queued or parsing
@@ -237,12 +284,42 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
               Loading your workspace...
             </div>
           ) : errorMsg || !me ? (
-            <div className="rounded-lg border border-ledger-error/25 bg-ledger-error-bg p-6 text-sm text-ledger-error-ink">
+            <div
+              role="alert"
+              className="rounded-lg border border-ledger-error/25 bg-ledger-error-bg p-6 text-sm text-ledger-error-ink"
+            >
               <FileText className="mb-2 h-5 w-5" />
-              {errorMsg || "Unable to load workspace."}
+              <p>{errorMsg || "Unable to load workspace."}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  void loadAll();
+                }}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3 py-1.5 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Retry
+              </button>
             </div>
           ) : (
             <>
+              {partialWarning && (
+                <div
+                  role="alert"
+                  className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-ledger-warn/30 bg-ledger-warn/10 px-4 py-2.5 text-xs text-ledger-ink"
+                >
+                  <span>{partialWarning}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadAll()}
+                    className="inline-flex shrink-0 items-center gap-1 font-semibold underline"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Retry
+                  </button>
+                </div>
+              )}
               {activeTab === "profile" && (
                 <ProfileEditorTab me={me} onUpdated={(updated) => setMe(updated)} />
               )}

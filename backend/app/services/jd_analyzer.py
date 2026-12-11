@@ -7,7 +7,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 import redis.asyncio as aioredis
+from pydantic import ValidationError
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
@@ -255,18 +257,25 @@ async def _record_jd_analytics(
     cache_hit: bool,
 ) -> None:
     """Persist a `jd_analysis` telemetry row into `analytics_events`."""
-    async with AsyncSessionLocal() as session:
-        session.add(
-            AnalyticsEvent(
-                candidate_id=candidate_id,
-                event_type="jd_analysis",
-                query_text=role_title[:500],
-                was_answered=True,
-                latency_ms=latency_ms,
-                cache_hit=cache_hit,
+    try:
+        async with AsyncSessionLocal() as session:
+            session.add(
+                AnalyticsEvent(
+                    candidate_id=candidate_id,
+                    event_type="jd_analysis",
+                    query_text=role_title[:500],
+                    was_answered=True,
+                    latency_ms=latency_ms,
+                    cache_hit=cache_hit,
+                )
             )
+            await session.commit()
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "jd_analytics_write_failed",
+            candidate_id=str(candidate_id),
+            error=str(exc),
         )
-        await session.commit()
 
 
 async def _finalize_jd_analysis(
@@ -317,13 +326,16 @@ async def analyze_job_description(
         input_data={"job_description": job_description[:2000]},
         metadata={"candidate_id": str(candidate_id), "index_version": index_version},
     ) as trace:
+        cached_fit: JDFitResponse | None = None
         try:
             cached_raw = await redis.get(cache_key)
-        except RedisError:
-            cached_raw = None
+            if cached_raw:
+                cached_fit = JDFitResponse.model_validate_json(cached_raw)
+        except (RedisError, ValidationError, ValueError) as exc:
+            logger.warning("jd_cache_read_failed", candidate_id=str(candidate_id), error=str(exc))
+            cached_fit = None
 
-        if cached_raw:
-            cached_fit = JDFitResponse.model_validate_json(cached_raw)
+        if cached_fit is not None:
             return await _finalize_jd_analysis(
                 trace=trace,
                 candidate_id=candidate_id,
@@ -368,8 +380,8 @@ async def analyze_job_description(
 
         try:
             await redis.set(cache_key, final_fit.model_dump_json(), ex=JD_CACHE_TTL_SECONDS)
-        except RedisError:
-            pass
+        except RedisError as exc:
+            logger.warning("jd_cache_write_failed", candidate_id=str(candidate_id), error=str(exc))
 
         return await _finalize_jd_analysis(
             trace=trace,

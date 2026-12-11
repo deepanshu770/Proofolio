@@ -31,7 +31,7 @@ class ChunkPayload:
 
 
 def estimate_tokens(text: str) -> int:
-    """Estimate token count deterministically without external tokenizer downloads."""
+    """Estimate token count."""
     words = text.split()
     if not words:
         return 0

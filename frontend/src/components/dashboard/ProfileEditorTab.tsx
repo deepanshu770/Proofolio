@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ExternalLink, Loader2, Plus, Save, Trash2 } from "lucide-react";
 
+import { fetchJson, getErrorMessage } from "@/lib/api-error";
 import type { CandidateMeResponse, CandidatePortfolioSchema } from "@/lib/types";
 
 interface ProfileEditorTabProps {
@@ -56,7 +57,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
     setMessage(null);
     setErrorMsg(null);
     try {
-      const resp = await fetch("/api/backend/candidate/profile", {
+      const updated = await fetchJson<CandidateMeResponse>("/api/backend/candidate/profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -64,16 +65,12 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
           is_published: isPublished,
           profile_json: profile,
         }),
+        fallbackError: "Failed to save profile.",
       });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => null);
-        throw new Error(err?.detail || `Failed to save profile (${resp.status})`);
-      }
-      const updated = (await resp.json()) as CandidateMeResponse;
       onUpdated(updated);
       setMessage("Profile saved.");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to save profile.");
+      setErrorMsg(getErrorMessage(err, "Failed to save profile."));
     } finally {
       setSaving(false);
     }

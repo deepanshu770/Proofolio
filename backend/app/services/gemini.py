@@ -12,6 +12,7 @@ from google.genai.errors import APIError
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings, get_settings
+from app.core.exceptions import ExternalServiceError
 from app.core.llm_telemetry import (
     LLMEmbeddingObserver,
     observe_llm_embedding,
@@ -34,8 +35,11 @@ RESUME_EXTRACTION_SYSTEM_PROMPT = (
 )
 
 
-class GeminiServiceError(RuntimeError):
+class GeminiServiceError(ExternalServiceError, RuntimeError):
     """Raised when Gemini generation or embedding fails or returns invalid output."""
+
+    default_status_code = 502
+    default_error_code = "ai_service_error"
 
 
 def _is_retryable_error(exc: Exception) -> bool:
@@ -52,15 +56,21 @@ def _parse_structured_response[SchemaT: BaseModel](
 ) -> SchemaT:
     """Validate a Gemini JSON response against `schema_cls`."""
     parsed = getattr(response, "parsed", None)
-    if isinstance(parsed, schema_cls):
-        return parsed
-    if isinstance(parsed, dict):
-        return schema_cls.model_validate(parsed)
+    try:
+        if isinstance(parsed, schema_cls):
+            return parsed
+        if isinstance(parsed, dict):
+            return schema_cls.model_validate(parsed)
 
-    raw_text = getattr(response, "text", None)
-    if not raw_text:
-        raise GeminiServiceError(empty_error_msg)
-    return schema_cls.model_validate_json(raw_text)
+        raw_text = getattr(response, "text", None)
+        if not raw_text:
+            raise GeminiServiceError(empty_error_msg)
+        return schema_cls.model_validate_json(raw_text)
+    except (ValidationError, json.JSONDecodeError) as exc:
+        raise GeminiServiceError(
+            "AI provider returned malformed structured output.",
+            internal_message=str(exc),
+        ) from exc
 
 
 class GeminiService:
@@ -153,7 +163,7 @@ class GeminiService:
 
             try:
                 result = _parse_structured_response(response, schema_cls, empty_error_msg)
-            except (ValidationError, json.JSONDecodeError, GeminiServiceError) as exc:
+            except GeminiServiceError as exc:
                 obs.record_schema_failure(
                     model_used, exc, response=response, fallback_input_chars=len(prompt)
                 )
@@ -242,15 +252,25 @@ class GeminiService:
                 input_data={"page_number": page_num, "image_bytes": len(png_bytes)},
                 tracer=tracer,
             ) as obs:
-                async with self._embed_semaphore:
-                    resp = await client.aio.models.generate_content(
-                        model=model_name,
-                        contents=[
-                            types.Part.from_bytes(data=png_bytes, mime_type="image/png"),
-                            f"Transcribe page {page_num} to Markdown.",
-                        ],
-                        config=config,
-                    )
+                resp = None
+                for attempt in range(2):
+                    try:
+                        async with self._embed_semaphore:
+                            resp = await client.aio.models.generate_content(
+                                model=model_name,
+                                contents=[
+                                    types.Part.from_bytes(data=png_bytes, mime_type="image/png"),
+                                    f"Transcribe page {page_num} to Markdown.",
+                                ],
+                                config=config,
+                            )
+                        break
+                    except (APIError, *_TIMEOUT_EXCEPTIONS) as exc:
+                        if attempt == 0 and _is_retryable_error(exc):
+                            await asyncio.sleep(0.5)
+                            continue
+                        obs.record_error(model_name, exc)
+                        raise
                 text = (getattr(resp, "text", None) or "").strip()
                 obs.record_success(
                     model_name,

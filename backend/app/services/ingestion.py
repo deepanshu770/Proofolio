@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
+from app.core.exceptions import AppError, ConflictError, NotFoundError
 from app.core.logging import (
     bind_request_context,
     clear_request_context,
@@ -46,7 +47,8 @@ from app.services.sanitizer import sanitize_text
 
 logger = get_logger(__name__)
 
-_INGESTION_BOUNDARY_ERRORS = (
+_EXPECTED_INGESTION_ERRORS = (
+    AppError,
     PDFValidationError,
     GeminiServiceError,
     GitHubSyncError,
@@ -56,17 +58,39 @@ _INGESTION_BOUNDARY_ERRORS = (
     ClientError,
     SQLAlchemyError,
     httpx.HTTPError,
+    TimeoutError,
     LookupError,
     ValueError,
-    RuntimeError,
     OSError,
 )
 
 _RESUME_PARSE_LOCKS: dict[UUID, asyncio.Lock] = {}
 
 
-class ResumeAlreadyParsingError(RuntimeError):
+class ResumeAlreadyParsingError(ConflictError, RuntimeError):
     """Raised when a candidate uploads a resume while another resume is queued or parsing."""
+
+    default_status_code = 409
+    default_error_code = "resume_already_parsing"
+
+
+def _format_ingestion_error_message(exc: Exception) -> str:
+    """Return a sanitized, concise error string safe for candidate UI display."""
+    if isinstance(exc, AppError):
+        return exc.message[:1000]
+    if isinstance(exc, APIError):
+        code = getattr(exc, "code", None)
+        suffix = f" ({code})" if code is not None else ""
+        return f"AI provider error{suffix} during document processing. Please retry."
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "Document processing timed out while contacting an upstream service. Please retry."
+    if isinstance(exc, (BotoCoreError, ClientError)):
+        return "Document storage transfer failed. Please retry."
+    if isinstance(exc, SQLAlchemyError):
+        return "Database error while saving indexed document. Please retry."
+    if isinstance(exc, (ValueError, LookupError)):
+        return str(exc)[:1000]
+    return "Unexpected processing error. Please retry or re-upload the document."
 
 
 def _get_resume_lock(candidate_id: UUID) -> asyncio.Lock:
@@ -150,7 +174,7 @@ async def _get_candidate_document(
     candidate_id: UUID,
     document_id: UUID,
 ) -> Document:
-    """Fetch a candidate-owned document or raise `LookupError`."""
+    """Fetch a candidate-owned document or raise `NotFoundError`."""
     result = await session.execute(
         select(Document).where(
             Document.id == document_id,
@@ -159,7 +183,10 @@ async def _get_candidate_document(
     )
     document = result.scalar_one_or_none()
     if document is None:
-        raise LookupError(f"Document {document_id} not found for candidate {candidate_id}.")
+        raise NotFoundError(
+            "Document not found.",
+            internal_message=f"Document {document_id} not found for candidate {candidate_id}.",
+        )
     return document
 
 
@@ -226,18 +253,25 @@ async def _mark_document_failed(
     error_message: str,
 ) -> None:
     """Persist `'failed'` status and truncated error details on a document."""
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(Document).where(
-                Document.id == document_id,
-                Document.candidate_id == candidate_id,
+    try:
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(
+                select(Document).where(
+                    Document.id == document_id,
+                    Document.candidate_id == candidate_id,
+                )
             )
+            doc = result.scalar_one_or_none()
+            if doc is not None:
+                doc.status = "failed"
+                doc.error_message = error_message[:1000]
+                await session.commit()
+    except SQLAlchemyError:
+        logger.exception(
+            "ingestion_mark_failed_db_error",
+            candidate_id=str(candidate_id),
+            document_id=str(document_id),
         )
-        doc = result.scalar_one_or_none()
-        if doc is not None:
-            doc.status = "failed"
-            doc.error_message = error_message[:1000]
-            await session.commit()
 
 
 async def _parse_pdf_with_ocr_fallback(
@@ -369,14 +403,33 @@ async def _run_tracked_ingestion(
                 injection_flag_count=flag_count,
                 duration_ms=duration_ms,
             )
-    except _INGESTION_BOUNDARY_ERRORS as exc:
+    except asyncio.CancelledError:
+        raise
+    except _EXPECTED_INGESTION_ERRORS as exc:
         logger.error(
             "ingestion_job_failed",
             source_type=source_type,
             document_id=str(document_id),
+            error_type=type(exc).__name__,
             error=str(exc),
         )
-        await _mark_document_failed(candidate_id, document_id, str(exc))
+        await _mark_document_failed(
+            candidate_id,
+            document_id,
+            _format_ingestion_error_message(exc),
+        )
+    except Exception as exc:
+        logger.exception(
+            "ingestion_job_unexpected_error",
+            source_type=source_type,
+            document_id=str(document_id),
+            error_type=type(exc).__name__,
+        )
+        await _mark_document_failed(
+            candidate_id,
+            document_id,
+            _format_ingestion_error_message(exc),
+        )
     finally:
         tracer.flush()
         clear_request_context()
@@ -665,49 +718,53 @@ async def index_career_insight(
         insight.question_prompt = cleaned_prompt or insight.question_prompt
         insight.answer_text = cleaned_answer or insight.answer_text
 
-        doc: Document | None = None
-        if insight.document_id is not None:
-            result = await session.execute(
-                select(Document).where(
-                    Document.id == insight.document_id,
-                    Document.candidate_id == candidate_id,
+        try:
+            doc: Document | None = None
+            if insight.document_id is not None:
+                result = await session.execute(
+                    select(Document).where(
+                        Document.id == insight.document_id,
+                        Document.candidate_id == candidate_id,
+                    )
                 )
-            )
-            doc = result.scalar_one_or_none()
+                doc = result.scalar_one_or_none()
 
-        if doc is None:
-            doc = Document(
+            if doc is None:
+                doc = Document(
+                    candidate_id=candidate_id,
+                    source_type="career_insight",
+                    title=insight.question_prompt[:255],
+                    status="parsing",
+                )
+                session.add(doc)
+                await session.flush()
+                insight.document_id = doc.id
+            else:
+                doc.title = insight.question_prompt[:255]
+                doc.status = "parsing"
+
+            chunk_payloads = chunk_career_insight(
+                category=insight.category,
+                question_prompt=insight.question_prompt,
+                answer_text=insight.answer_text,
+            )
+            embeddings = await gemini.embed_texts(
+                [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
+            )
+
+            await _persist_chunks_and_mark_indexed(
+                session=session,
                 candidate_id=candidate_id,
-                source_type="career_insight",
-                title=insight.question_prompt[:255],
-                status="parsing",
+                document=doc,
+                chunk_payloads=chunk_payloads,
+                embeddings=embeddings,
+                injection_flags=flags,
             )
-            session.add(doc)
-            await session.flush()
-            insight.document_id = doc.id
-        else:
-            doc.title = insight.question_prompt[:255]
-            doc.status = "parsing"
-
-        chunk_payloads = chunk_career_insight(
-            category=insight.category,
-            question_prompt=insight.question_prompt,
-            answer_text=insight.answer_text,
-        )
-        embeddings = await gemini.embed_texts(
-            [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
-        )
-
-        await _persist_chunks_and_mark_indexed(
-            session=session,
-            candidate_id=candidate_id,
-            document=doc,
-            chunk_payloads=chunk_payloads,
-            embeddings=embeddings,
-            injection_flags=flags,
-        )
-        await session.commit()
-        await session.refresh(insight)
+            await session.commit()
+            await session.refresh(insight)
+        except Exception:
+            await session.rollback()
+            raise
         _record_ingestion_success(
             trace,
             document_id=doc.id,
@@ -724,12 +781,10 @@ async def delete_document_and_cascade(
     document_id: UUID,
     s3_service: S3StorageService | None = None,
 ) -> None:
-    """Delete a candidate's S3 object, document row, cascaded chunks, and bump index_version."""
+    """Delete a candidate's document row, cascaded chunks, bump index_version, and remove S3 object."""
     doc = await _get_candidate_document(session, candidate_id, document_id)
     s3 = s3_service or S3StorageService()
-
-    if doc.s3_key:
-        await s3.delete_object(doc.s3_key)
+    s3_key_to_delete = doc.s3_key
 
     is_resume = doc.source_type == "resume"
     await session.execute(
@@ -762,3 +817,6 @@ async def delete_document_and_cascade(
 
     await _bump_index_version(session, candidate_id)
     await session.commit()
+
+    if s3_key_to_delete:
+        await delete_s3_objects_best_effort(s3, [s3_key_to_delete])

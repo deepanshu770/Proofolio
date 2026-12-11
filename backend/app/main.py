@@ -15,11 +15,14 @@ from app.api.middleware import ObservabilityMiddleware
 from app.api.public import router as public_router
 from app.core.config import get_settings
 from app.core.database import check_database_health, engine
-from app.core.logging import setup_logging
+from app.core.error_handlers import register_exception_handlers
+from app.core.logging import get_logger, setup_logging
 from app.core.redis_client import check_redis_health, close_redis_client
 from app.core.s3_client import S3StorageService
 from app.core.tracing import get_tracer
 from app.schemas.health import HealthResponse
+
+logger = get_logger(__name__)
 
 
 @asynccontextmanager
@@ -52,6 +55,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.add_middleware(ObservabilityMiddleware)
+    register_exception_handlers(app)
 
     app.include_router(internal_router)
     app.include_router(candidate_router)
@@ -66,17 +70,20 @@ def create_app() -> FastAPI:
 
         try:
             pg_ok = await check_database_health()
-        except (SQLAlchemyError, OSError):
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("health_check_dependency_failed", dependency="postgres", error=str(exc))
             pg_ok = False
 
         try:
             redis_ok = await check_redis_health()
-        except (RedisError, OSError):
+        except (RedisError, OSError) as exc:
+            logger.warning("health_check_dependency_failed", dependency="redis", error=str(exc))
             redis_ok = False
 
         try:
             s3_ok = await S3StorageService().check_bucket_access()
-        except (BotoCoreError, ClientError, OSError):
+        except (BotoCoreError, ClientError, OSError) as exc:
+            logger.warning("health_check_dependency_failed", dependency="s3", error=str(exc))
             s3_ok = False
 
         all_ok = pg_ok and redis_ok and s3_ok

@@ -85,7 +85,11 @@ class S3StorageService:
             Bucket=self._bucket,
             Key=key,
         )
-        return await asyncio.to_thread(response["Body"].read)
+        body = response["Body"]
+        try:
+            return await asyncio.to_thread(body.read)
+        finally:
+            await asyncio.to_thread(body.close)
 
     async def delete_object(self, key: str) -> None:
         """Delete the specified object key from S3."""
