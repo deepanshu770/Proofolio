@@ -1,10 +1,16 @@
+"""Deterministic chunking strategies for resumes, insights, GitHub docs, and PDFs."""
+
 import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from app.schemas.portfolio import CandidatePortfolioSchema, ExperienceItem
+from app.schemas.portfolio import (
+    CandidatePortfolioSchema,
+    ExperienceItem,
+    ProjectItem,
+)
 from app.services.parser import ParsedPage
 
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
@@ -33,60 +39,55 @@ def estimate_tokens(text: str) -> int:
 
 
 def _truncate_label(label: str, limit: int = 255) -> str:
+    """Strip and clamp a chunk section label to the database column width."""
     return label.strip()[:limit]
+
+
+def _flush_block(lines: list[str], blocks: list[str]) -> None:
+    """Join accumulated lines into a stripped block and append if non-empty."""
+    if not lines:
+        return
+    block_str = "\n".join(lines).strip()
+    if block_str:
+        blocks.append(block_str)
+    lines.clear()
 
 
 def _split_atomic_blocks(text: str) -> list[str]:
     """Split Markdown text into paragraphs/blocks while keeping fenced code blocks intact."""
-    lines = text.splitlines()
     blocks: list[str] = []
     current: list[str] = []
     in_fence = False
     fence_marker = ""
 
-    for line in lines:
+    for line in text.splitlines():
         fence_match = _FENCE_RE.match(line)
         if fence_match:
             marker = fence_match.group(1)
             if not in_fence:
-                if current:
-                    block_str = "\n".join(current).strip()
-                    if block_str:
-                        blocks.append(block_str)
-                    current = []
+                _flush_block(current, blocks)
                 in_fence = True
                 fence_marker = marker
                 current.append(line)
                 continue
             if line.strip().startswith(fence_marker):
                 current.append(line)
-                block_str = "\n".join(current).strip()
-                if block_str:
-                    blocks.append(block_str)
-                current = []
+                _flush_block(current, blocks)
                 in_fence = False
                 fence_marker = ""
                 continue
 
         if not in_fence and not line.strip():
-            if current:
-                block_str = "\n".join(current).strip()
-                if block_str:
-                    blocks.append(block_str)
-                current = []
+            _flush_block(current, blocks)
         else:
             current.append(line)
 
-    if current:
-        block_str = "\n".join(current).strip()
-        if block_str:
-            blocks.append(block_str)
-
+    _flush_block(current, blocks)
     return blocks
 
 
 def _split_long_plain_block(block: str, max_tokens: int, overlap_tokens: int) -> list[str]:
-    """Sub-split a single non-code text block by words if it exceeds max_tokens."""
+    """Sub-split a single non-code text block by words if it exceeds `max_tokens`."""
     if estimate_tokens(block) <= max_tokens or _FENCE_RE.match(block.lstrip()):
         return [block]
 
@@ -106,13 +107,32 @@ def _split_long_plain_block(block: str, max_tokens: int, overlap_tokens: int) ->
     return parts
 
 
-def _window_blocks(text: str, max_tokens: int, overlap_tokens: int) -> list[str]:
-    """Split text into chunks up to max_tokens with overlap, preserving code fences."""
-    raw_blocks = _split_atomic_blocks(text)
-    atomic_blocks: list[str] = []
-    for block in raw_blocks:
-        atomic_blocks.extend(_split_long_plain_block(block, max_tokens, overlap_tokens))
+def _build_overlap_tail(
+    current_blocks: list[str],
+    overlap_tokens: int,
+) -> tuple[list[str], int]:
+    """Collect trailing blocks from the previous chunk up to `overlap_tokens`."""
+    overlap_blocks: list[str] = []
+    overlap_sum = 0
+    for prev in reversed(current_blocks):
+        prev_tok = estimate_tokens(prev)
+        if overlap_blocks and overlap_sum + prev_tok > overlap_tokens:
+            break
+        if prev_tok <= overlap_tokens or not overlap_blocks:
+            overlap_blocks.insert(0, prev)
+            overlap_sum += prev_tok
+        if overlap_sum >= overlap_tokens:
+            break
+    return overlap_blocks, overlap_sum
 
+
+def _window_blocks(text: str, max_tokens: int, overlap_tokens: int) -> list[str]:
+    """Split text into chunks up to `max_tokens` with overlap, preserving code fences."""
+    atomic_blocks = [
+        part
+        for block in _split_atomic_blocks(text)
+        for part in _split_long_plain_block(block, max_tokens, overlap_tokens)
+    ]
     if not atomic_blocks:
         return []
 
@@ -124,27 +144,11 @@ def _window_blocks(text: str, max_tokens: int, overlap_tokens: int) -> list[str]
         block_tokens = estimate_tokens(block)
         if current_blocks and current_tokens + block_tokens > max_tokens:
             chunks.append("\n\n".join(current_blocks))
-
-            # Build overlap tail from trailing blocks up to overlap_tokens
-            overlap_blocks: list[str] = []
-            overlap_sum = 0
-            for prev in reversed(current_blocks):
-                prev_tok = estimate_tokens(prev)
-                if overlap_blocks and overlap_sum + prev_tok > overlap_tokens:
-                    break
-                if prev_tok <= overlap_tokens or not overlap_blocks:
-                    overlap_blocks.insert(0, prev)
-                    overlap_sum += prev_tok
-                if overlap_sum >= overlap_tokens:
-                    break
-
-            # Only keep overlap if adding the new block stays clean or starts fresh
+            overlap_blocks, overlap_sum = _build_overlap_tail(current_blocks, overlap_tokens)
             if overlap_sum + block_tokens <= max_tokens:
-                current_blocks = overlap_blocks
-                current_tokens = overlap_sum
+                current_blocks, current_tokens = overlap_blocks, overlap_sum
             else:
-                current_blocks = []
-                current_tokens = 0
+                current_blocks, current_tokens = [], 0
 
         current_blocks.append(block)
         current_tokens += block_tokens
@@ -178,7 +182,7 @@ _PRESENT_RE = re.compile(r"\b(?:present|current|now|till\s+date|ongoing)\b", re.
 
 
 def _parse_period_months(period: str) -> int | None:
-    """Compute inclusive month duration for an experience Period string when unambiguous."""
+    """Compute inclusive month duration for an experience `period` string when unambiguous."""
     if not period:
         return None
     matches = list(_DATE_TOKEN_RE.finditer(period))
@@ -205,7 +209,7 @@ def _parse_period_months(period: str) -> int | None:
 
 
 def _summarize_experience_timeline(experience: list[ExperienceItem]) -> str:
-    """Render a deterministic work-experience timeline & duration summary for RAG."""
+    """Render a deterministic work-experience timeline and duration summary for RAG."""
     if not experience:
         return ""
     lines = ["Work Experience Timeline:"]
@@ -222,34 +226,31 @@ def _summarize_experience_timeline(experience: list[ExperienceItem]) -> str:
 
     if parsed_all and total_months > 0:
         years = total_months / 12.0
+        role_word = "role" if len(experience) == 1 else "roles"
         lines.append(
-            f"Total Listed Work Experience Duration ({len(experience)} "
-            f"{'role' if len(experience) == 1 else 'roles'}): "
+            f"Total Listed Work Experience Duration ({len(experience)} {role_word}): "
             f"~{total_months} months (~{years:.1f} years)"
         )
     return "\n".join(lines)
 
 
-def chunk_resume(
+def _build_summary_chunk(
     profile: CandidatePortfolioSchema,
-    sanitized_pages: list[ParsedPage] | None = None,
-) -> list[ChunkPayload]:
-    """Strategy 1: Entity-level resume chunks + fallback raw page chunks."""
-    chunks: list[ChunkPayload] = []
-
-    # 1. Summary + Skills chunk
-    summary_parts: list[str] = [
+    has_pages: bool,
+) -> ChunkPayload | None:
+    """Build the top-level Resume Summary & Skills chunk from a parsed portfolio."""
+    parts: list[str] = [
         f"Name: {profile.full_name}",
         f"Headline: {profile.headline}",
     ]
     if profile.location:
-        summary_parts.append(f"Location: {profile.location}")
+        parts.append(f"Location: {profile.location}")
     if profile.summary:
-        summary_parts.append(f"Summary: {profile.summary}")
+        parts.append(f"Summary: {profile.summary}")
 
     timeline_text = _summarize_experience_timeline(profile.experience)
     if timeline_text:
-        summary_parts.append(timeline_text)
+        parts.append(timeline_text)
 
     link_items = [
         f"{k}: {v}"
@@ -257,32 +258,33 @@ def chunk_resume(
         if v
     ]
     if link_items:
-        summary_parts.append("Links: " + ", ".join(link_items))
+        parts.append("Links: " + ", ".join(link_items))
 
-    if profile.skill_groups:
-        skill_lines = [
-            f"- {grp.domain}: {', '.join(grp.skills)}"
-            for grp in profile.skill_groups
-            if grp.skills
-        ]
-        if skill_lines:
-            summary_parts.append("Skills:\n" + "\n".join(skill_lines))
+    skill_lines = [
+        f"- {grp.domain}: {', '.join(grp.skills)}"
+        for grp in profile.skill_groups
+        if grp.skills
+    ]
+    if skill_lines:
+        parts.append("Skills:\n" + "\n".join(skill_lines))
 
-    summary_text = "\n".join(summary_parts).strip()
-    if summary_text:
-        chunks.append(
-            ChunkPayload(
-                source_type="resume",
-                section_label="Resume: Summary & Skills",
-                page_number=1 if sanitized_pages else None,
-                content=summary_text,
-                token_count=estimate_tokens(summary_text),
-                metadata_json={"entity_type": "summary_skills"},
-            )
-        )
+    summary_text = "\n".join(parts).strip()
+    if not summary_text:
+        return None
+    return ChunkPayload(
+        source_type="resume",
+        section_label="Resume: Summary & Skills",
+        page_number=1 if has_pages else None,
+        content=summary_text,
+        token_count=estimate_tokens(summary_text),
+        metadata_json={"entity_type": "summary_skills"},
+    )
 
-    # 2. One chunk per Experience item
-    for exp in profile.experience:
+
+def _build_experience_chunks(experience: list[ExperienceItem]) -> list[ChunkPayload]:
+    """Build one entity-level Resume chunk per work experience entry."""
+    chunks: list[ChunkPayload] = []
+    for exp in experience:
         lines = [
             f"Company: {exp.company}",
             f"Role: {exp.role}",
@@ -305,9 +307,13 @@ def chunk_resume(
                 metadata_json={"entity_type": "experience", "company": exp.company, "role": exp.role},
             )
         )
+    return chunks
 
-    # 3. One chunk per Project item
-    for proj in profile.projects:
+
+def _build_project_chunks(projects: list[ProjectItem]) -> list[ChunkPayload]:
+    """Build one entity-level Resume chunk per listed project."""
+    chunks: list[ChunkPayload] = []
+    for proj in projects:
         lines = [
             f"Project: {proj.name}",
             f"Tagline: {proj.tagline}",
@@ -333,60 +339,90 @@ def chunk_resume(
                 metadata_json={"entity_type": "project", "project_name": proj.name},
             )
         )
+    return chunks
 
-    # 4. Education + Publications/Achievements chunk
+
+def _build_education_chunk(profile: CandidatePortfolioSchema) -> ChunkPayload | None:
+    """Build a single Education & Achievements Resume chunk when entries exist."""
     edu_lines: list[str] = []
     for edu in profile.education:
         edu_lines.append(f"{edu.degree} — {edu.institution} ({edu.period})")
-        for detail in edu.details:
-            edu_lines.append(f"- {detail}")
+        edu_lines.extend(f"- {detail}" for detail in edu.details)
     if profile.publications_or_achievements:
         edu_lines.append("Publications & Achievements:")
-        for pub in profile.publications_or_achievements:
-            edu_lines.append(f"- {pub}")
+        edu_lines.extend(f"- {pub}" for pub in profile.publications_or_achievements)
 
-    if edu_lines:
-        edu_text = "\n".join(edu_lines)
-        chunks.append(
-            ChunkPayload(
-                source_type="resume",
-                section_label="Resume: Education",
-                page_number=None,
-                content=edu_text,
-                token_count=estimate_tokens(edu_text),
-                metadata_json={"entity_type": "education"},
-            )
-        )
+    if not edu_lines:
+        return None
+    edu_text = "\n".join(edu_lines)
+    return ChunkPayload(
+        source_type="resume",
+        section_label="Resume: Education",
+        page_number=None,
+        content=edu_text,
+        token_count=estimate_tokens(edu_text),
+        metadata_json={"entity_type": "education"},
+    )
 
-    # 5. Fallback raw page chunks for lines/tokens not represented in entity chunks
-    if sanitized_pages:
-        covered_tokens = {w.lower() for c in chunks for w in _WORD_RE.findall(c.content)}
-        for page in sanitized_pages:
-            uncovered_lines: list[str] = []
-            for line in page.text.splitlines():
-                stripped = line.strip()
-                if not stripped or stripped == "[REDACTED_DIRECTIVE]":
-                    continue
-                line_words = [w.lower() for w in _WORD_RE.findall(stripped) if len(w) > 2]
-                if not line_words:
-                    continue
-                unseen = [w for w in line_words if w not in covered_tokens]
-                if len(unseen) / len(line_words) >= 0.45:
-                    uncovered_lines.append(stripped)
 
-            if uncovered_lines:
-                fallback_text = "\n".join(uncovered_lines)
-                for part in _window_blocks(fallback_text, max_tokens=450, overlap_tokens=80):
-                    chunks.append(
-                        ChunkPayload(
-                            source_type="resume",
-                            section_label=_truncate_label(f"Resume: Page {page.page_number} (Additional)"),
-                            page_number=page.page_number,
-                            content=part,
-                            token_count=estimate_tokens(part),
-                            metadata_json={"entity_type": "fallback_page"},
-                        )
+def _build_fallback_page_chunks(
+    sanitized_pages: list[ParsedPage],
+    existing_chunks: list[ChunkPayload],
+) -> list[ChunkPayload]:
+    """Capture resume page lines not already represented in structured entity chunks."""
+    covered_tokens = {w.lower() for c in existing_chunks for w in _WORD_RE.findall(c.content)}
+    fallback_chunks: list[ChunkPayload] = []
+
+    for page in sanitized_pages:
+        uncovered_lines: list[str] = []
+        for line in page.text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped == "[REDACTED_DIRECTIVE]":
+                continue
+            line_words = [w.lower() for w in _WORD_RE.findall(stripped) if len(w) > 2]
+            if not line_words:
+                continue
+            unseen = [w for w in line_words if w not in covered_tokens]
+            if len(unseen) / len(line_words) >= 0.45:
+                uncovered_lines.append(stripped)
+
+        if uncovered_lines:
+            fallback_text = "\n".join(uncovered_lines)
+            for part in _window_blocks(fallback_text, max_tokens=450, overlap_tokens=80):
+                fallback_chunks.append(
+                    ChunkPayload(
+                        source_type="resume",
+                        section_label=_truncate_label(f"Resume: Page {page.page_number} (Additional)"),
+                        page_number=page.page_number,
+                        content=part,
+                        token_count=estimate_tokens(part),
+                        metadata_json={"entity_type": "fallback_page"},
                     )
+                )
+
+    return fallback_chunks
+
+
+def chunk_resume(
+    profile: CandidatePortfolioSchema,
+    sanitized_pages: list[ParsedPage] | None = None,
+) -> list[ChunkPayload]:
+    """Strategy 1: Build entity-level resume chunks plus fallback raw page chunks."""
+    chunks: list[ChunkPayload] = []
+
+    summary_chunk = _build_summary_chunk(profile, has_pages=bool(sanitized_pages))
+    if summary_chunk is not None:
+        chunks.append(summary_chunk)
+
+    chunks.extend(_build_experience_chunks(profile.experience))
+    chunks.extend(_build_project_chunks(profile.projects))
+
+    edu_chunk = _build_education_chunk(profile)
+    if edu_chunk is not None:
+        chunks.append(edu_chunk)
+
+    if sanitized_pages:
+        chunks.extend(_build_fallback_page_chunks(sanitized_pages, chunks))
 
     return chunks
 
@@ -396,7 +432,7 @@ def chunk_career_insight(
     question_prompt: str,
     answer_text: str,
 ) -> list[ChunkPayload]:
-    """Strategy 2: 1 chunk per Career Insight."""
+    """Strategy 2: Build a single self-contained chunk for a Career Insight."""
     content = f"Category: {category}\nQuestion: {question_prompt}\nAnswer: {answer_text}".strip()
     return [
         ChunkPayload(
@@ -410,16 +446,8 @@ def chunk_career_insight(
     ]
 
 
-def chunk_github_markdown(
-    repo: str,
-    file_path: str,
-    markdown_text: str,
-    source_url: str | None = None,
-) -> list[ChunkPayload]:
-    """Strategy 3: Split Markdown by headings (#, ##, ###) keeping code fences intact."""
-    if not markdown_text.strip():
-        return []
-
+def _split_markdown_by_headings(markdown_text: str) -> list[tuple[str, str]]:
+    """Group Markdown lines into `(heading, body)` sections without splitting fenced code."""
     sections: list[tuple[str, list[str]]] = []
     current_heading = "Overview"
     current_lines: list[str] = []
@@ -431,11 +459,9 @@ def chunk_github_markdown(
         if fence_match:
             marker = fence_match.group(1)
             if not in_fence:
-                in_fence = True
-                fence_marker = marker
+                in_fence, fence_marker = True, marker
             elif line.strip().startswith(fence_marker):
-                in_fence = False
-                fence_marker = ""
+                in_fence, fence_marker = False, ""
             current_lines.append(line)
             continue
 
@@ -453,12 +479,25 @@ def chunk_github_markdown(
     if any(item.strip() for item in current_lines):
         sections.append((current_heading, current_lines))
 
-    chunks: list[ChunkPayload] = []
-    for heading, lines in sections:
-        section_body = "\n".join(lines).strip()
-        if not section_body:
-            continue
+    return [
+        (heading, "\n".join(lines).strip())
+        for heading, lines in sections
+        if any(item.strip() for item in lines)
+    ]
 
+
+def chunk_github_markdown(
+    repo: str,
+    file_path: str,
+    markdown_text: str,
+    source_url: str | None = None,
+) -> list[ChunkPayload]:
+    """Strategy 3: Split Markdown by headings (`#`, `##`, `###`) keeping code fences intact."""
+    if not markdown_text.strip():
+        return []
+
+    chunks: list[ChunkPayload] = []
+    for heading, section_body in _split_markdown_by_headings(markdown_text):
         section_label = _truncate_label(f"GitHub: {repo}/{file_path} > {heading}")
         sub_chunks = (
             [section_body]
@@ -492,7 +531,7 @@ def chunk_pdf_pages(
     doc_title: str,
     pages: list[ParsedPage],
 ) -> list[ChunkPayload]:
-    """Strategy 4: Page-preserving chunks (~450 tokens max, 80-token overlap)."""
+    """Strategy 4: Build page-preserving PDF chunks (~450 tokens max, 80-token overlap)."""
     chunks: list[ChunkPayload] = []
 
     for page in pages:

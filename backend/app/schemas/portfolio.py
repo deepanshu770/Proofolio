@@ -1,3 +1,5 @@
+"""Pydantic schemas representing a candidate's structured JSON portfolio."""
+
 from pydantic import BaseModel, Field
 
 

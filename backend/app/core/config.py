@@ -1,3 +1,5 @@
+"""Application configuration loaded from environment variables and `.env`."""
+
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -9,7 +11,7 @@ ROOT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 
 
 class Settings(BaseSettings):
-    """Application settings loaded from environment variables."""
+    """Typed application settings for database, storage, Gemini, auth, and telemetry."""
 
     model_config = SettingsConfigDict(
         env_file=str(ROOT_ENV_FILE) if ROOT_ENV_FILE.exists() else ".env",
@@ -43,6 +45,7 @@ class Settings(BaseSettings):
     BACKEND_JWT_ALGORITHM: str = "HS256"
     BACKEND_JWT_EXPIRE_SECONDS: int = 60 * 60 * 24 * 7
     GITHUB_TOKEN_ENCRYPTION_KEY: str
+    DEV_AUTH_BYPASS: bool = False
 
     # CORS / App URLs
     NEXT_PUBLIC_API_URL: str = "http://localhost:8000"
@@ -52,8 +55,6 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "local"
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: Literal["json", "console"] = "json"
-    METRICS_ENABLED: bool = True
-    METRICS_BEARER_TOKEN: str = ""
     OTEL_ENABLED: bool = False
     OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
     LANGFUSE_ENABLED: bool = False

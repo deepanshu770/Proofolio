@@ -1,3 +1,5 @@
+"""ORM model for multi-tenant portfolio owners (`candidates` table)."""
+
 import uuid
 from datetime import datetime
 from typing import Any

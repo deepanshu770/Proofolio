@@ -1,5 +1,7 @@
+"""Authenticated candidate dashboard routes for profile, documents, GitHub, insights, and analytics."""
+
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 import redis.asyncio as aioredis
@@ -18,9 +20,14 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import Integer, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthenticatedCandidate, get_current_candidate, get_redis_dependency
+from app.api.deps import (
+    SSE_RESPONSE_HEADERS,
+    AuthenticatedCandidate,
+    get_current_candidate,
+    get_redis_dependency,
+)
 from app.core.database import get_db
-from app.core.logging import get_logger, get_request_context
+from app.core.logging import get_request_context
 from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, decrypt_token
 from app.models.analytics_event import AnalyticsEvent
@@ -48,35 +55,35 @@ from app.services.ingestion import (
     ResumeAlreadyParsingError,
     assert_no_active_resume_parse,
     delete_document_and_cascade,
+    delete_s3_objects_best_effort,
     index_career_insight,
     ingest_github_repo_document,
     ingest_pdf_document,
     ingest_resume_document,
-    replace_previous_resumes_and_queue,
+    queue_resume_document,
 )
 from app.services.parser import PDFValidationError, validate_pdf_bytes
-
-logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/candidate", tags=["candidate"])
 
 
 def get_s3_service() -> S3StorageService:
-    """Dependency factory for S3StorageService."""
+    """Dependency factory for `S3StorageService`."""
     return S3StorageService()
 
 
 def get_gemini_service() -> GeminiService:
-    """Dependency factory for GeminiService."""
+    """Dependency factory for `GeminiService`."""
     return GeminiService()
 
 
 def get_github_service() -> GitHubSyncService:
-    """Dependency factory for GitHubSyncService."""
+    """Dependency factory for `GitHubSyncService`."""
     return GitHubSyncService()
 
 
 async def _load_candidate(db: AsyncSession, candidate_id: UUID) -> Candidate:
+    """Fetch a candidate row by primary key or raise HTTP 404."""
     result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
     candidate = result.scalar_one_or_none()
     if candidate is None:
@@ -84,22 +91,22 @@ async def _load_candidate(db: AsyncSession, candidate_id: UUID) -> Candidate:
     return candidate
 
 
-@router.get("/me", response_model=CandidateMeResponse)
-async def get_me(
-    current: Annotated[AuthenticatedCandidate, Depends(get_current_candidate)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> CandidateMeResponse:
-    """Return authenticated candidate profile, slug, publish status, and document counts."""
-    candidate = await _load_candidate(db, current.candidate_id)
-
-    counts_stmt = (
+async def _get_document_counts(db: AsyncSession, candidate_id: UUID) -> dict[str, int]:
+    """Return document counts grouped by `source_type` for `candidate_id`."""
+    stmt = (
         select(Document.source_type, func.count(Document.id))
-        .where(Document.candidate_id == current.candidate_id)
+        .where(Document.candidate_id == candidate_id)
         .group_by(Document.source_type)
     )
-    rows = (await db.execute(counts_stmt)).all()
-    document_counts = {str(source_type): int(count) for source_type, count in rows}
+    rows = (await db.execute(stmt)).all()
+    return {str(source_type): int(count) for source_type, count in rows}
 
+
+def _to_candidate_me_response(
+    candidate: Candidate,
+    document_counts: dict[str, int],
+) -> CandidateMeResponse:
+    """Serialize a `Candidate` ORM instance and document counts into `CandidateMeResponse`."""
     return CandidateMeResponse(
         candidate_id=candidate.id,
         github_id=candidate.github_id,
@@ -113,13 +120,51 @@ async def get_me(
     )
 
 
+async def _read_and_validate_pdf(file: UploadFile) -> bytes:
+    """Read an uploaded PDF into memory and validate size, MIME type, extension, and magic bytes."""
+    file_bytes = await file.read()
+    try:
+        validate_pdf_bytes(
+            file_bytes,
+            content_type=file.content_type,
+            filename=file.filename,
+        )
+    except PDFValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return file_bytes
+
+
+def _decrypt_candidate_github_token(candidate: Candidate, *, decrypt_error_status: int) -> str:
+    """Decrypt a candidate's stored GitHub OAuth token or raise an appropriate HTTPException."""
+    if not candidate.encrypted_github_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No GitHub OAuth token stored for this candidate.",
+        )
+    try:
+        return decrypt_token(candidate.encrypted_github_token)
+    except SecurityError as exc:
+        raise HTTPException(status_code=decrypt_error_status, detail=str(exc)) from exc
+
+
+@router.get("/me", response_model=CandidateMeResponse)
+async def get_me(
+    current: Annotated[AuthenticatedCandidate, Depends(get_current_candidate)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> CandidateMeResponse:
+    """Return authenticated candidate profile, slug, publish status, and document counts."""
+    candidate = await _load_candidate(db, current.candidate_id)
+    document_counts = await _get_document_counts(db, current.candidate_id)
+    return _to_candidate_me_response(candidate, document_counts)
+
+
 @router.put("/profile", response_model=CandidateMeResponse)
 async def update_profile(
     payload: CandidateProfileUpdateRequest,
     current: Annotated[AuthenticatedCandidate, Depends(get_current_candidate)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> CandidateMeResponse:
-    """Update candidate profile_json, slug, or publication status."""
+    """Update candidate `profile_json`, `slug`, or publication status."""
     candidate = await _load_candidate(db, current.candidate_id)
 
     if payload.slug is not None and payload.slug != candidate.slug:
@@ -145,25 +190,8 @@ async def update_profile(
     await db.commit()
     await db.refresh(candidate)
 
-    counts_stmt = (
-        select(Document.source_type, func.count(Document.id))
-        .where(Document.candidate_id == current.candidate_id)
-        .group_by(Document.source_type)
-    )
-    rows = (await db.execute(counts_stmt)).all()
-    document_counts = {str(source_type): int(count) for source_type, count in rows}
-
-    return CandidateMeResponse(
-        candidate_id=candidate.id,
-        github_id=candidate.github_id,
-        github_username=candidate.github_username,
-        email=candidate.email,
-        slug=candidate.slug,
-        is_published=candidate.is_published,
-        profile_json=candidate.profile_json,
-        index_version=candidate.index_version,
-        document_counts=document_counts,
-    )
+    document_counts = await _get_document_counts(db, current.candidate_id)
+    return _to_candidate_me_response(candidate, document_counts)
 
 
 @router.post(
@@ -179,16 +207,8 @@ async def upload_resume_pdf(
     gemini: Annotated[GeminiService, Depends(get_gemini_service)],
     file: Annotated[UploadFile, File()],
 ) -> DocumentQueuedResponse:
-    """Upload a Resume PDF to S3 and queue structured extraction + chunk embedding."""
-    file_bytes = await file.read()
-    try:
-        validate_pdf_bytes(
-            file_bytes,
-            content_type=file.content_type,
-            filename=file.filename,
-        )
-    except PDFValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    """Upload a Resume PDF to S3 and queue structured extraction and chunk embedding."""
+    file_bytes = await _read_and_validate_pdf(file)
 
     try:
         await assert_no_active_resume_parse(db, current.candidate_id)
@@ -202,7 +222,7 @@ async def upload_resume_pdf(
     await s3.upload_bytes(s3_key, file_bytes, content_type="application/pdf")
 
     try:
-        old_s3_keys = await replace_previous_resumes_and_queue(
+        stale_failed_s3_keys = await queue_resume_document(
             session=db,
             candidate_id=current.candidate_id,
             new_doc_id=doc_id,
@@ -216,12 +236,7 @@ async def upload_resume_pdf(
             pass
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
-    for old_key in old_s3_keys:
-        if old_key != s3_key:
-            try:
-                await s3.delete_object(old_key)
-            except (BotoCoreError, ClientError) as exc:
-                logger.warning("old_resume_s3_cleanup_failed", s3_key=old_key, error=str(exc))
+    await delete_s3_objects_best_effort(s3, stale_failed_s3_keys, skip_key=s3_key)
 
     background_tasks.add_task(
         ingest_resume_document,
@@ -260,15 +275,7 @@ async def upload_supporting_pdf(
     linked_project_name: Annotated[str | None, Form(max_length=255)] = None,
 ) -> DocumentQueuedResponse:
     """Upload a research paper, project report, or architecture PDF to S3 and queue ingestion."""
-    file_bytes = await file.read()
-    try:
-        validate_pdf_bytes(
-            file_bytes,
-            content_type=file.content_type,
-            filename=file.filename,
-        )
-    except PDFValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    file_bytes = await _read_and_validate_pdf(file)
 
     clean_title = title.strip()[:255]
     if not clean_title:
@@ -376,16 +383,12 @@ async def list_github_repos(
 ) -> list[GitHubRepoItem]:
     """List candidate's GitHub repositories using their encrypted OAuth token."""
     candidate = await _load_candidate(db, current.candidate_id)
-    if not candidate.encrypted_github_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No GitHub OAuth token stored for this candidate.",
-        )
-
+    access_token = _decrypt_candidate_github_token(
+        candidate, decrypt_error_status=status.HTTP_502_BAD_GATEWAY
+    )
     try:
-        access_token = decrypt_token(candidate.encrypted_github_token)
         return await github.list_repos(access_token)
-    except (SecurityError, GitHubSyncError) as exc:
+    except GitHubSyncError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
@@ -404,16 +407,10 @@ async def sync_github_repos(
 ) -> GitHubSyncReposResponse:
     """Queue Markdown ingestion for selected GitHub repos, skipping unchanged SHAs."""
     candidate = await _load_candidate(db, current.candidate_id)
-    if not candidate.encrypted_github_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No GitHub OAuth token stored for this candidate.",
-        )
-
-    try:
-        access_token = decrypt_token(candidate.encrypted_github_token)
-    except SecurityError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    access_token = _decrypt_candidate_github_token(
+        candidate, decrypt_error_status=status.HTTP_400_BAD_REQUEST
+    )
+    assert candidate.encrypted_github_token is not None
 
     queued_documents: list[DocumentQueuedResponse] = []
     skipped_repos: list[str] = []
@@ -588,14 +585,8 @@ async def delete_insight(
             pass
 
 
-@router.get("/analytics", response_model=CandidateAnalyticsResponse)
-async def get_analytics(
-    current: Annotated[AuthenticatedCandidate, Depends(get_current_candidate)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> CandidateAnalyticsResponse:
-    """Return recruiter views, query counts, gap refusals, cache hit rate, and latency percentiles."""
-    cid = current.candidate_id
-
+async def _fetch_analytics_summary(db: AsyncSession, candidate_id: UUID) -> dict[str, Any]:
+    """Query aggregate counts, cache hits, and latency percentiles for `candidate_id`."""
     summary_stmt = select(
         func.count().filter(AnalyticsEvent.event_type == "profile_view").label("profile_views"),
         func.count()
@@ -630,14 +621,12 @@ async def get_analytics(
             AnalyticsEvent.latency_ms.is_not(None),
         )
         .label("p95_latency_ms"),
-    ).where(AnalyticsEvent.candidate_id == cid)
+    ).where(AnalyticsEvent.candidate_id == candidate_id)
+    return dict((await db.execute(summary_stmt)).mappings().one())
 
-    summary = (await db.execute(summary_stmt)).mappings().one()
 
-    total_chat = int(summary["total_chat_queries"] or 0)
-    cache_hits = int(summary["cache_hits"] or 0)
-    cache_hit_rate = round(cache_hits / total_chat, 4) if total_chat > 0 else 0.0
-
+async def _fetch_top_queries(db: AsyncSession, candidate_id: UUID) -> list[TopQueryItem]:
+    """Return the top 10 most frequent recruiter chat queries for `candidate_id`."""
     top_stmt = (
         select(
             AnalyticsEvent.query_text,
@@ -648,7 +637,7 @@ async def get_analytics(
             ).label("answered_count"),
         )
         .where(
-            AnalyticsEvent.candidate_id == cid,
+            AnalyticsEvent.candidate_id == candidate_id,
             AnalyticsEvent.event_type.in_(["chat_query", "chat_refusal"]),
             AnalyticsEvent.query_text.is_not(None),
         )
@@ -656,8 +645,19 @@ async def get_analytics(
         .order_by(func.count().desc())
         .limit(10)
     )
-    top_rows = (await db.execute(top_stmt)).mappings().all()
+    rows = (await db.execute(top_stmt)).mappings().all()
+    return [
+        TopQueryItem(
+            query_text=str(row["query_text"]),
+            count=int(row["count"]),
+            answered_count=int(row["answered_count"] or 0),
+        )
+        for row in rows
+    ]
 
+
+async def _fetch_gap_queries(db: AsyncSession, candidate_id: UUID) -> list[GapQueryItem]:
+    """Return the top 10 unanswered/refused recruiter queries revealing portfolio gaps."""
     gaps_stmt = (
         select(
             AnalyticsEvent.query_text,
@@ -665,7 +665,7 @@ async def get_analytics(
             func.max(AnalyticsEvent.created_at).label("last_seen"),
         )
         .where(
-            AnalyticsEvent.candidate_id == cid,
+            AnalyticsEvent.candidate_id == candidate_id,
             AnalyticsEvent.event_type == "chat_refusal",
             AnalyticsEvent.query_text.is_not(None),
         )
@@ -673,7 +673,28 @@ async def get_analytics(
         .order_by(func.count().desc(), func.max(AnalyticsEvent.created_at).desc())
         .limit(10)
     )
-    gap_rows = (await db.execute(gaps_stmt)).mappings().all()
+    rows = (await db.execute(gaps_stmt)).mappings().all()
+    return [
+        GapQueryItem(
+            query_text=str(row["query_text"]),
+            count=int(row["count"]),
+            last_seen=row["last_seen"],
+        )
+        for row in rows
+    ]
+
+
+@router.get("/analytics", response_model=CandidateAnalyticsResponse)
+async def get_analytics(
+    current: Annotated[AuthenticatedCandidate, Depends(get_current_candidate)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> CandidateAnalyticsResponse:
+    """Return recruiter views, query counts, gap refusals, cache hit rate, and latency percentiles."""
+    cid = current.candidate_id
+    summary = await _fetch_analytics_summary(db, cid)
+    total_chat = int(summary["total_chat_queries"] or 0)
+    cache_hits = int(summary["cache_hits"] or 0)
+    cache_hit_rate = round(cache_hits / total_chat, 4) if total_chat > 0 else 0.0
 
     return CandidateAnalyticsResponse(
         profile_views=int(summary["profile_views"] or 0),
@@ -691,22 +712,8 @@ async def get_analytics(
             if summary["p95_latency_ms"] is not None
             else None
         ),
-        top_queries=[
-            TopQueryItem(
-                query_text=str(row["query_text"]),
-                count=int(row["count"]),
-                answered_count=int(row["answered_count"] or 0),
-            )
-            for row in top_rows
-        ],
-        unanswered_queries=[
-            GapQueryItem(
-                query_text=str(row["query_text"]),
-                count=int(row["count"]),
-                last_seen=row["last_seen"],
-            )
-            for row in gap_rows
-        ],
+        top_queries=await _fetch_top_queries(db, cid),
+        unanswered_queries=await _fetch_gap_queries(db, cid),
     )
 
 
@@ -732,9 +739,5 @@ async def sandbox_rag_chat(
     return StreamingResponse(
         event_stream,
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=SSE_RESPONSE_HEADERS,
     )

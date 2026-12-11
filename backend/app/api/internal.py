@@ -1,3 +1,5 @@
+"""Internal server-to-server endpoints invoked by Auth.js on OAuth sign-in."""
+
 import re
 import secrets
 from typing import Annotated
@@ -11,6 +13,7 @@ from app.core.database import get_db
 from app.core.security import create_access_jwt, encrypt_token
 from app.models.candidate import Candidate
 from app.schemas.auth import GitHubSyncRequest, GitHubSyncResponse
+from app.services.dev_auth import is_dev_auth_bypass_enabled, upsert_dev_mock_candidate
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
 
@@ -75,6 +78,30 @@ async def github_sync(
     await db.commit()
     await db.refresh(candidate)
 
+    access_jwt = create_access_jwt(candidate_id=str(candidate.id), slug=candidate.slug)
+    return GitHubSyncResponse(
+        candidate_id=str(candidate.id),
+        slug=candidate.slug,
+        access_jwt=access_jwt,
+    )
+
+
+@router.post(
+    "/auth/dev-bypass",
+    response_model=GitHubSyncResponse,
+    dependencies=[Depends(require_internal_secret)],
+)
+async def dev_auth_bypass(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> GitHubSyncResponse:
+    """Issue a mock candidate session JWT when local development auth bypass is enabled."""
+    if not is_dev_auth_bypass_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Development auth bypass is disabled in this environment.",
+        )
+
+    candidate = await upsert_dev_mock_candidate(db)
     access_jwt = create_access_jwt(candidate_id=str(candidate.id), slug=candidate.slug)
     return GitHubSyncResponse(
         candidate_id=str(candidate.id),

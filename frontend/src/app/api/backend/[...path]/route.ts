@@ -1,16 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { auth } from "@/auth";
+import { getBackendInternalUrl } from "@/auth";
+import { getServerSession } from "@/lib/session";
 
 const FORWARDED_METHODS_WITH_BODY = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-
-function getBackendBaseUrl(): string {
-  return (
-    process.env.BACKEND_INTERNAL_URL ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    "http://localhost:8000"
-  ).replace(/\/+$/, "");
-}
 
 function buildTargetPath(segments: string[]): string | null {
   if (!segments.length) {
@@ -35,7 +28,7 @@ async function proxyRequest(
   context: { params: Promise<{ path: string[] }> },
 ): Promise<NextResponse> {
   const requestId = req.headers.get("x-request-id")?.trim() || crypto.randomUUID();
-  const session = await auth();
+  const session = await getServerSession();
   if (!session?.backendJwt) {
     return NextResponse.json(
       { detail: "Authentication required." },
@@ -52,7 +45,7 @@ async function proxyRequest(
     );
   }
 
-  const targetUrl = `${getBackendBaseUrl()}${targetPath}${req.nextUrl.search}`;
+  const targetUrl = `${getBackendInternalUrl()}${targetPath}${req.nextUrl.search}`;
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${session.backendJwt}`);
   headers.set("X-Request-ID", requestId);

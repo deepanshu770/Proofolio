@@ -1,3 +1,5 @@
+"""ORM model for indexed RAG evidence chunks with pgvector and FTS columns."""
+
 import uuid
 from datetime import datetime
 from typing import Any

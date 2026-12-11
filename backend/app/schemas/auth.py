@@ -1,3 +1,5 @@
+"""Pydantic request and response schemas for internal Auth.js GitHub OAuth sync."""
+
 from pydantic import BaseModel, Field
 
 

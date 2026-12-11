@@ -1,6 +1,9 @@
+"""3-step Agentic JD Fit & Gap Matrix analyzer grounded in retrieved chunk citations."""
+
 import asyncio
 import hashlib
 import time
+from typing import Any, Literal
 from uuid import UUID
 
 import redis.asyncio as aioredis
@@ -8,7 +11,6 @@ from redis.exceptions import RedisError
 
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
-from app.core.metrics import record_cache_event
 from app.core.redis_client import get_redis_client
 from app.core.tracing import TelemetryTracer, get_tracer
 from app.models.analytics_event import AnalyticsEvent
@@ -16,6 +18,7 @@ from app.schemas.jd import (
     CitationRef,
     InterviewQuestion,
     JDFitResponse,
+    JDRequirementsExtraction,
     MissingGap,
     RequirementEvidence,
 )
@@ -40,6 +43,7 @@ JD_SYNTHESIS_SYSTEM_PROMPT = (
 
 
 def _clamp_words(text: str, max_words: int) -> str:
+    """Truncate text to at most `max_words`, ending cleanly with a period."""
     words = text.split()
     if len(words) <= max_words:
         return " ".join(words)
@@ -47,6 +51,7 @@ def _clamp_words(text: str, max_words: int) -> str:
 
 
 def _build_jd_cache_key(candidate_id: UUID, index_version: int, job_description: str) -> str:
+    """Build a versioned Redis cache key for a candidate and normalized job description."""
     normalized = " ".join(job_description.strip().lower().split())
     jd_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
     return f"jdfit:{candidate_id}:v{index_version}:{jd_hash}"
@@ -57,7 +62,7 @@ async def _retrieve_for_requirement(
     requirement: str,
     gemini: GeminiService,
 ) -> tuple[str, list[RetrievedChunk]]:
-    """Run hybrid retrieval in a dedicated async session for safe asyncio.gather concurrency."""
+    """Run hybrid retrieval in a dedicated async session for safe `asyncio.gather` concurrency."""
     async with AsyncSessionLocal() as session:
         chunks = await hybrid_retrieve(
             session=session,
@@ -75,16 +80,18 @@ def _validate_citations(
     citations: list[CitationRef],
     chunk_lookup: dict[str, RetrievedChunk],
 ) -> list[CitationRef]:
+    """Filter and hydrate citations against actually retrieved chunks, deduplicating IDs."""
     verified: list[CitationRef] = []
     seen: set[str] = set()
     for cite in citations:
-        chunk = chunk_lookup.get(str(cite.chunk_id))
-        if chunk is None or str(chunk.chunk_id) in seen:
+        cid = str(cite.chunk_id)
+        chunk = chunk_lookup.get(cid)
+        if chunk is None or cid in seen:
             continue
-        seen.add(str(chunk.chunk_id))
+        seen.add(cid)
         verified.append(
             CitationRef(
-                chunk_id=str(chunk.chunk_id),
+                chunk_id=cid,
                 section_label=chunk.section_label,
                 page_number=chunk.page_number,
                 source_url=chunk.source_url,
@@ -94,7 +101,39 @@ def _validate_citations(
     return verified
 
 
+def _verify_evidence_items(
+    items: list[RequirementEvidence],
+    *,
+    verdict: Literal["strong", "partial"],
+    max_explanation_words: int,
+    chunk_lookup: dict[str, RetrievedChunk],
+    missing_gaps: list[MissingGap],
+) -> list[RequirementEvidence]:
+    """Verify citations on requirement evidence items, demoting uncited items to `missing_gaps`."""
+    verified: list[RequirementEvidence] = []
+    for item in items:
+        verified_cites = _validate_citations(item.citations, chunk_lookup)
+        if verified_cites:
+            verified.append(
+                RequirementEvidence(
+                    requirement=item.requirement,
+                    verdict=verdict,
+                    explanation=_clamp_words(item.explanation, max_explanation_words),
+                    citations=verified_cites,
+                )
+            )
+        else:
+            missing_gaps.append(
+                MissingGap(
+                    requirement=item.requirement,
+                    reason_missing=_NOT_FOUND_REASON,
+                )
+            )
+    return verified
+
+
 def _build_fallback_markdown(fit: JDFitResponse) -> str:
+    """Render a deterministic Markdown summary if the model leaves `markdown_export` blank."""
     lines = [f"# JD Fit Analysis: {fit.role_title}", "", fit.overall_summary, ""]
     if fit.strong_evidence:
         lines.append("## Strong Evidence")
@@ -118,6 +157,141 @@ def _build_fallback_markdown(fit: JDFitResponse) -> str:
             lines.append(f"{idx}. **{q.question}** *(Anchor: {q.anchored_project_or_paper})*")
             lines.append(f"   - Listen for: {q.what_to_listen_for}")
     return "\n".join(lines).strip()
+
+
+def _build_evidence_prompt(
+    extracted: JDRequirementsExtraction,
+    retrieval_pairs: list[tuple[str, list[RetrievedChunk]]],
+) -> tuple[str, dict[str, RetrievedChunk]]:
+    """Deduplicate retrieved chunks and format the grounded synthesis prompt."""
+    chunk_lookup: dict[str, RetrievedChunk] = {}
+    requirement_mappings: list[str] = []
+
+    for req, chunks in retrieval_pairs:
+        if not chunks:
+            requirement_mappings.append(f"- {req}: [NO RETRIEVED EVIDENCE]")
+            continue
+        matched_ids: list[str] = []
+        for chunk in chunks:
+            cid = str(chunk.chunk_id)
+            chunk_lookup[cid] = chunk
+            matched_ids.append(cid)
+        requirement_mappings.append(f"- {req}: chunk_ids={', '.join(matched_ids)}")
+
+    unique_chunk_blocks = [
+        f'[CHUNK chunk_id="{cid}" source="{c.section_label}" page="{c.page_number}"]\n'
+        f"{' '.join(c.content.split())[:750]}\n[/CHUNK]"
+        for cid, c in chunk_lookup.items()
+    ]
+
+    evidence_prompt = (
+        f"Target Role: {extracted.role_title}\n"
+        f"Must-Have: {extracted.must_have_requirements[:6]}\n"
+        f"Nice-to-Have: {extracted.nice_to_have_requirements[:3]}\n\n"
+        "Requirement -> Matched Chunk IDs:\n"
+        + "\n".join(requirement_mappings)
+        + "\n\nEvidence Chunks:\n\n"
+        + "\n\n".join(unique_chunk_blocks)
+    )
+    return evidence_prompt, chunk_lookup
+
+
+def _ground_jd_fit_response(
+    raw_fit: JDFitResponse,
+    extracted: JDRequirementsExtraction,
+    chunk_lookup: dict[str, RetrievedChunk],
+) -> JDFitResponse:
+    """Enforce strict citation grounding and word-length constraints on raw JD synthesis."""
+    missing_gaps = [
+        MissingGap(
+            requirement=gap.requirement,
+            reason_missing=_clamp_words(gap.reason_missing, 12) or _NOT_FOUND_REASON,
+        )
+        for gap in raw_fit.missing_gaps
+    ]
+    strong_verified = _verify_evidence_items(
+        raw_fit.strong_evidence,
+        verdict="strong",
+        max_explanation_words=15,
+        chunk_lookup=chunk_lookup,
+        missing_gaps=missing_gaps,
+    )
+    partial_verified = _verify_evidence_items(
+        raw_fit.partial_evidence,
+        verdict="partial",
+        max_explanation_words=30,
+        chunk_lookup=chunk_lookup,
+        missing_gaps=missing_gaps,
+    )
+    verified_questions = [
+        InterviewQuestion(
+            question=q.question,
+            anchored_project_or_paper=q.anchored_project_or_paper,
+            what_to_listen_for=q.what_to_listen_for,
+            citations=_validate_citations(q.citations, chunk_lookup),
+        )
+        for q in raw_fit.interview_questions
+    ]
+
+    final_fit = JDFitResponse(
+        role_title=raw_fit.role_title or extracted.role_title,
+        overall_summary=raw_fit.overall_summary,
+        strong_evidence=strong_verified,
+        partial_evidence=partial_verified,
+        missing_gaps=missing_gaps,
+        interview_questions=verified_questions,
+        markdown_export=raw_fit.markdown_export.strip(),
+    )
+    if not final_fit.markdown_export:
+        final_fit.markdown_export = _build_fallback_markdown(final_fit)
+    return final_fit
+
+
+async def _record_jd_analytics(
+    candidate_id: UUID,
+    role_title: str,
+    latency_ms: int,
+    *,
+    cache_hit: bool,
+) -> None:
+    """Persist a `jd_analysis` telemetry row into `analytics_events`."""
+    async with AsyncSessionLocal() as session:
+        session.add(
+            AnalyticsEvent(
+                candidate_id=candidate_id,
+                event_type="jd_analysis",
+                query_text=role_title[:500],
+                was_answered=True,
+                latency_ms=latency_ms,
+                cache_hit=cache_hit,
+            )
+        )
+        await session.commit()
+
+
+async def _finalize_jd_analysis(
+    *,
+    trace: Any,
+    candidate_id: UUID,
+    fit: JDFitResponse,
+    start: float,
+    cache_hit: bool,
+) -> JDFitResponse:
+    """Record JD Fit analytics and trace summary for both cached and computed results."""
+    latency_ms = max(1, int((time.perf_counter() - start) * 1000))
+    await _record_jd_analytics(candidate_id, fit.role_title, latency_ms, cache_hit=cache_hit)
+
+    output: dict[str, Any] = {
+        "role_title": fit.role_title,
+        "strong_count": len(fit.strong_evidence),
+        "partial_count": len(fit.partial_evidence),
+        "missing_count": len(fit.missing_gaps),
+    }
+    if not cache_hit:
+        output["overall_summary"] = fit.overall_summary
+
+    trace.update(output=output, metadata={"cache_hit": cache_hit, "latency_ms": latency_ms})
+    return fit
 
 
 async def analyze_job_description(
@@ -149,33 +323,14 @@ async def analyze_job_description(
             cached_raw = None
 
         if cached_raw:
-            record_cache_event(hit=True)
             cached_fit = JDFitResponse.model_validate_json(cached_raw)
-            latency_ms = max(1, int((time.perf_counter() - start) * 1000))
-            async with AsyncSessionLocal() as session:
-                session.add(
-                    AnalyticsEvent(
-                        candidate_id=candidate_id,
-                        event_type="jd_analysis",
-                        query_text=cached_fit.role_title[:500],
-                        was_answered=True,
-                        latency_ms=latency_ms,
-                        cache_hit=True,
-                    )
-                )
-                await session.commit()
-            trace.update(
-                output={
-                    "role_title": cached_fit.role_title,
-                    "strong_count": len(cached_fit.strong_evidence),
-                    "partial_count": len(cached_fit.partial_evidence),
-                    "missing_count": len(cached_fit.missing_gaps),
-                },
-                metadata={"cache_hit": True, "latency_ms": latency_ms},
+            return await _finalize_jd_analysis(
+                trace=trace,
+                candidate_id=candidate_id,
+                fit=cached_fit,
+                start=start,
+                cache_hit=True,
             )
-            return cached_fit
-
-        record_cache_event(hit=False)
 
         # Step 1: Extract structured requirements with GEMINI_FAST_MODEL
         extracted = await gemini.extract_jd_requirements(job_description)
@@ -194,8 +349,10 @@ async def analyze_job_description(
             "retrieve-jd-evidence",
             input_data={"requirements": all_requirements},
         ) as ret_span:
-            retrieval_pairs = await asyncio.gather(
-                *(_retrieve_for_requirement(candidate_id, req, gemini) for req in all_requirements)
+            retrieval_pairs = list(
+                await asyncio.gather(
+                    *(_retrieve_for_requirement(candidate_id, req, gemini) for req in all_requirements)
+                )
             )
             ret_span.update(
                 output={
@@ -204,139 +361,20 @@ async def analyze_job_description(
                 }
             )
 
-        # Deduplicate retrieved chunks so shared chunks are included only ONCE in the synthesis prompt
-        chunk_lookup: dict[str, RetrievedChunk] = {}
-        requirement_mappings: list[str] = []
-        for req, chunks in retrieval_pairs:
-            if not chunks:
-                requirement_mappings.append(f"- {req}: [NO RETRIEVED EVIDENCE]")
-                continue
-            matched_ids: list[str] = []
-            for chunk in chunks:
-                cid = str(chunk.chunk_id)
-                chunk_lookup[cid] = chunk
-                matched_ids.append(cid)
-            requirement_mappings.append(f"- {req}: chunk_ids={', '.join(matched_ids)}")
-
-        unique_chunk_blocks = [
-            f'[CHUNK chunk_id="{cid}" source="{c.section_label}" page="{c.page_number}"]\n'
-            f"{' '.join(c.content.split())[:750]}\n[/CHUNK]"
-            for cid, c in chunk_lookup.items()
-        ]
-
-        evidence_prompt = (
-            f"Target Role: {extracted.role_title}\n"
-            f"Must-Have: {extracted.must_have_requirements[:6]}\n"
-            f"Nice-to-Have: {extracted.nice_to_have_requirements[:3]}\n\n"
-            "Requirement -> Matched Chunk IDs:\n"
-            + "\n".join(requirement_mappings)
-            + "\n\nEvidence Chunks:\n\n"
-            + "\n\n".join(unique_chunk_blocks)
-        )
-
         # Step 3: Synthesize grounded JDFitResponse via GEMINI_MAIN_MODEL
+        evidence_prompt, chunk_lookup = _build_evidence_prompt(extracted, retrieval_pairs)
         raw_fit = await gemini.synthesize_jd_fit(JD_SYNTHESIS_SYSTEM_PROMPT, evidence_prompt)
-
-        # Enforce strict citation grounding against actually retrieved chunk_ids
-        strong_verified: list[RequirementEvidence] = []
-        partial_verified: list[RequirementEvidence] = []
-        missing_gaps = [
-            MissingGap(
-                requirement=gap.requirement,
-                reason_missing=_clamp_words(gap.reason_missing, 12) or _NOT_FOUND_REASON,
-            )
-            for gap in raw_fit.missing_gaps
-        ]
-
-        for item in raw_fit.strong_evidence:
-            verified_cites = _validate_citations(item.citations, chunk_lookup)
-            if verified_cites:
-                strong_verified.append(
-                    RequirementEvidence(
-                        requirement=item.requirement,
-                        verdict="strong",
-                        explanation=_clamp_words(item.explanation, 15),
-                        citations=verified_cites,
-                    )
-                )
-            else:
-                missing_gaps.append(
-                    MissingGap(
-                        requirement=item.requirement,
-                        reason_missing=_NOT_FOUND_REASON,
-                    )
-                )
-
-        for item in raw_fit.partial_evidence:
-            verified_cites = _validate_citations(item.citations, chunk_lookup)
-            if verified_cites:
-                partial_verified.append(
-                    RequirementEvidence(
-                        requirement=item.requirement,
-                        verdict="partial",
-                        explanation=_clamp_words(item.explanation, 30),
-                        citations=verified_cites,
-                    )
-                )
-            else:
-                missing_gaps.append(
-                    MissingGap(
-                        requirement=item.requirement,
-                        reason_missing=_NOT_FOUND_REASON,
-                    )
-                )
-
-        verified_questions: list[InterviewQuestion] = []
-        for question in raw_fit.interview_questions:
-            verified_cites = _validate_citations(question.citations, chunk_lookup)
-            verified_questions.append(
-                InterviewQuestion(
-                    question=question.question,
-                    anchored_project_or_paper=question.anchored_project_or_paper,
-                    what_to_listen_for=question.what_to_listen_for,
-                    citations=verified_cites,
-                )
-            )
-
-        final_fit = JDFitResponse(
-            role_title=raw_fit.role_title or extracted.role_title,
-            overall_summary=raw_fit.overall_summary,
-            strong_evidence=strong_verified,
-            partial_evidence=partial_verified,
-            missing_gaps=missing_gaps,
-            interview_questions=verified_questions,
-            markdown_export=raw_fit.markdown_export.strip(),
-        )
-        if not final_fit.markdown_export:
-            final_fit.markdown_export = _build_fallback_markdown(final_fit)
+        final_fit = _ground_jd_fit_response(raw_fit, extracted, chunk_lookup)
 
         try:
             await redis.set(cache_key, final_fit.model_dump_json(), ex=JD_CACHE_TTL_SECONDS)
         except RedisError:
             pass
 
-        latency_ms = max(1, int((time.perf_counter() - start) * 1000))
-        async with AsyncSessionLocal() as session:
-            session.add(
-                AnalyticsEvent(
-                    candidate_id=candidate_id,
-                    event_type="jd_analysis",
-                    query_text=final_fit.role_title[:500],
-                    was_answered=True,
-                    latency_ms=latency_ms,
-                    cache_hit=False,
-                )
-            )
-            await session.commit()
-
-        trace.update(
-            output={
-                "role_title": final_fit.role_title,
-                "overall_summary": final_fit.overall_summary,
-                "strong_count": len(final_fit.strong_evidence),
-                "partial_count": len(final_fit.partial_evidence),
-                "missing_count": len(final_fit.missing_gaps),
-            },
-            metadata={"cache_hit": False, "latency_ms": latency_ms},
+        return await _finalize_jd_analysis(
+            trace=trace,
+            candidate_id=candidate_id,
+            fit=final_fit,
+            start=start,
+            cache_hit=False,
         )
-        return final_fit

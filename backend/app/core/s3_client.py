@@ -1,3 +1,5 @@
+"""Portable S3 storage client supporting local MinIO and AWS S3 IAM roles."""
+
 import asyncio
 from functools import lru_cache
 from typing import Any
@@ -11,7 +13,7 @@ from app.core.config import get_settings
 
 @lru_cache(maxsize=2)
 def _build_s3_client(endpoint_override: str = "") -> BaseClient:
-    """Build a boto3 S3 client supporting both local MinIO and native AWS S3 IAM roles."""
+    """Build a cached boto3 S3 client for MinIO (path-style) or native AWS S3."""
     settings = get_settings()
     endpoint_url = (endpoint_override or settings.S3_ENDPOINT_URL or "").strip()
 
@@ -34,12 +36,12 @@ def _build_s3_client(endpoint_override: str = "") -> BaseClient:
 
 
 def get_s3_client() -> BaseClient:
-    """Return cached internal S3 client."""
+    """Return the cached internal S3 client used for server-side transfers."""
     return _build_s3_client("")
 
 
 def get_public_presign_s3_client() -> BaseClient:
-    """Return S3 client configured with S3_PUBLIC_ENDPOINT_URL if set (for browser presigned URLs)."""
+    """Return an S3 client targeting S3_PUBLIC_ENDPOINT_URL for browser presigned URLs."""
     settings = get_settings()
     public_endpoint = (settings.S3_PUBLIC_ENDPOINT_URL or "").strip()
     return _build_s3_client(public_endpoint)
@@ -49,13 +51,14 @@ class S3StorageService:
     """Async wrapper over boto3 S3 operations for portable MinIO/AWS S3 storage."""
 
     def __init__(self, client: BaseClient | None = None, bucket_name: str | None = None) -> None:
+        """Initialize the storage service with optional injected boto3 client and bucket."""
         settings = get_settings()
         self._client = client or get_s3_client()
         self._presign_client = client or get_public_presign_s3_client()
         self._bucket = bucket_name or settings.S3_BUCKET_NAME
 
     async def check_bucket_access(self) -> bool:
-        """Verify that the configured S3 bucket exists and is accessible."""
+        """Verify that the configured S3 bucket exists and is reachable."""
         await asyncio.to_thread(self._client.head_bucket, Bucket=self._bucket)
         return True
 
@@ -65,7 +68,7 @@ class S3StorageService:
         data: bytes,
         content_type: str = "application/pdf",
     ) -> str:
-        """Upload raw bytes to S3 under the specified object key."""
+        """Upload raw bytes to S3 under `key` and return the stored key."""
         await asyncio.to_thread(
             self._client.put_object,
             Bucket=self._bucket,
@@ -76,7 +79,7 @@ class S3StorageService:
         return key
 
     async def download_bytes(self, key: str) -> bytes:
-        """Download an object's bytes from S3."""
+        """Download and return the full byte payload of an S3 object."""
         response = await asyncio.to_thread(
             self._client.get_object,
             Bucket=self._bucket,
@@ -85,7 +88,7 @@ class S3StorageService:
         return await asyncio.to_thread(response["Body"].read)
 
     async def delete_object(self, key: str) -> None:
-        """Delete an object from S3."""
+        """Delete the specified object key from S3."""
         await asyncio.to_thread(
             self._client.delete_object,
             Bucket=self._bucket,
@@ -93,7 +96,7 @@ class S3StorageService:
         )
 
     def generate_presigned_download_url(self, key: str, expires_in: int = 900) -> str:
-        """Generate a presigned GET URL with default 15-minute expiry."""
+        """Generate a presigned GET URL with a 15-minute default expiry."""
         return self._presign_client.generate_presigned_url(
             ClientMethod="get_object",
             Params={"Bucket": self._bucket, "Key": key},

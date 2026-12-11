@@ -7,6 +7,7 @@ declare module "next-auth" {
     candidateId?: string;
     slug?: string;
     backendJwt?: string;
+    isDevBypass?: boolean;
     user: {
       candidateId?: string;
       slug?: string;
@@ -20,7 +21,7 @@ const githubSyncResponseSchema = z.object({
   access_jwt: z.string().min(1),
 });
 
-function getBackendInternalUrl(): string {
+export function getBackendInternalUrl(): string {
   return (
     process.env.BACKEND_INTERNAL_URL ||
     process.env.NEXT_PUBLIC_API_URL ||

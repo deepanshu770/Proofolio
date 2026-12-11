@@ -1,5 +1,8 @@
+"""Async document ingestion pipelines for resumes, PDFs, GitHub docs, and insights."""
+
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
@@ -17,7 +20,6 @@ from app.core.logging import (
     get_logger,
     get_request_context,
 )
-from app.core.metrics import record_ingestion_job
 from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, decrypt_token
 from app.core.tracing import get_tracer
@@ -60,15 +62,15 @@ _INGESTION_BOUNDARY_ERRORS = (
     OSError,
 )
 
-
 _RESUME_PARSE_LOCKS: dict[UUID, asyncio.Lock] = {}
 
 
 class ResumeAlreadyParsingError(RuntimeError):
-    """Raised when a candidate attempts to upload a resume while one is queued/parsing."""
+    """Raised when a candidate uploads a resume while another resume is queued or parsing."""
 
 
 def _get_resume_lock(candidate_id: UUID) -> asyncio.Lock:
+    """Return the per-candidate asyncio lock serializing resume ingestion in-process."""
     lock = _RESUME_PARSE_LOCKS.get(candidate_id)
     if lock is None:
         lock = asyncio.Lock()
@@ -89,50 +91,45 @@ async def assert_no_active_resume_parse(session: AsyncSession, candidate_id: UUI
         )
 
 
-async def replace_previous_resumes_and_queue(
+async def queue_resume_document(
     session: AsyncSession,
     candidate_id: UUID,
     new_doc_id: UUID,
     new_s3_key: str,
     title: str,
 ) -> list[str]:
-    """Atomically reject concurrent parses, wipe previous resume rows/chunks/profile, and queue new."""
+    """Atomically reject concurrent parses and queue a new resume without deleting active resume data.
+
+    Only previously failed resume attempts are cleaned up on queue; any existing indexed
+    resume document, chunks, S3 object, and `profile_json` remain intact until the new
+    resume finishes parsing, extraction, and embedding.
+    """
     await session.execute(
         select(Candidate.id).where(Candidate.id == candidate_id).with_for_update()
     )
     await assert_no_active_resume_parse(session, candidate_id)
 
-    prev_docs = (
+    failed_docs = (
         await session.execute(
             select(Document).where(
                 Document.candidate_id == candidate_id,
                 Document.source_type == "resume",
+                Document.status == "failed",
             )
         )
     ).scalars().all()
-    old_s3_keys = [d.s3_key for d in prev_docs if d.s3_key]
+    failed_s3_keys = [d.s3_key for d in failed_docs if d.s3_key]
 
-    if prev_docs:
+    if failed_docs:
+        failed_doc_ids = [d.id for d in failed_docs]
         await session.execute(
             delete(Chunk).where(
                 Chunk.candidate_id == candidate_id,
-                Chunk.source_type == "resume",
+                Chunk.document_id.in_(failed_doc_ids),
             )
         )
-        for old_doc in prev_docs:
-            await session.delete(old_doc)
-        await session.execute(
-            update(Candidate)
-            .where(Candidate.id == candidate_id)
-            .values(profile_json={}, index_version=Candidate.index_version + 1)
-        )
-    else:
-        await session.execute(
-            delete(Chunk).where(
-                Chunk.candidate_id == candidate_id,
-                Chunk.source_type == "resume",
-            )
-        )
+        for failed_doc in failed_docs:
+            await session.delete(failed_doc)
 
     session.add(
         Document(
@@ -145,7 +142,7 @@ async def replace_previous_resumes_and_queue(
         )
     )
     await session.commit()
-    return old_s3_keys
+    return failed_s3_keys
 
 
 async def _get_candidate_document(
@@ -153,6 +150,7 @@ async def _get_candidate_document(
     candidate_id: UUID,
     document_id: UUID,
 ) -> Document:
+    """Fetch a candidate-owned document or raise `LookupError`."""
     result = await session.execute(
         select(Document).where(
             Document.id == document_id,
@@ -166,6 +164,7 @@ async def _get_candidate_document(
 
 
 async def _bump_index_version(session: AsyncSession, candidate_id: UUID) -> None:
+    """Increment `candidates.index_version` to invalidate stale Redis RAG/JD caches."""
     await session.execute(
         update(Candidate)
         .where(Candidate.id == candidate_id)
@@ -181,6 +180,7 @@ async def _persist_chunks_and_mark_indexed(
     embeddings: list[list[float]],
     injection_flags: list[dict[str, Any]],
 ) -> None:
+    """Replace a document's chunks with embedded vectors, mark it indexed, and bump version."""
     if len(chunk_payloads) != len(embeddings):
         raise RuntimeError("Mismatch between chunk count and embedding count.")
 
@@ -212,11 +212,20 @@ async def _persist_chunks_and_mark_indexed(
     await _bump_index_version(session, candidate_id)
 
 
+async def _mark_document_parsing(candidate_id: UUID, document_id: UUID) -> None:
+    """Transition a candidate document status to `'parsing'` in an isolated session."""
+    async with AsyncSessionLocal() as session:
+        doc = await _get_candidate_document(session, candidate_id, document_id)
+        doc.status = "parsing"
+        await session.commit()
+
+
 async def _mark_document_failed(
     candidate_id: UUID,
     document_id: UUID,
     error_message: str,
 ) -> None:
+    """Persist `'failed'` status and truncated error details on a document."""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(Document).where(
@@ -267,6 +276,7 @@ def _sanitize_pages(
     pages: list[ParsedPage],
     source_type: str = "resume",
 ) -> tuple[list[ParsedPage], list[dict[str, Any]]]:
+    """Run prompt-injection sanitization on both Markdown and raw PDF text layers."""
     sanitized_pages: list[ParsedPage] = []
     all_flags: list[dict[str, Any]] = []
     for page in pages:
@@ -294,6 +304,100 @@ def _sanitize_pages(
     return sanitized_pages, all_flags
 
 
+def _record_ingestion_success(
+    trace: Any,
+    *,
+    document_id: UUID,
+    chunk_count: int,
+    flag_count: int,
+    start: float,
+) -> float:
+    """Record completion trace output for an indexed document, returning duration in ms."""
+    duration_ms = round(max(0.0, time.perf_counter() - start) * 1000, 2)
+    trace.update(
+        output={
+            "status": "indexed",
+            "chunk_count": chunk_count,
+            "injection_flag_count": flag_count,
+        },
+        metadata={"document_id": str(document_id), "duration_ms": duration_ms},
+    )
+    return duration_ms
+
+
+async def _run_tracked_ingestion(
+    *,
+    candidate_id: UUID,
+    document_id: UUID,
+    source_type: str,
+    request_id: str | None,
+    trace_input: dict[str, Any],
+    work: Callable[[], Awaitable[tuple[int, int]]],
+) -> None:
+    """Execute an ingestion worker with tracing, metrics, logging, and failure persistence."""
+    start = time.perf_counter()
+    bind_request_context(request_id=request_id, candidate_id=str(candidate_id))
+    tracer = get_tracer()
+
+    try:
+        with tracer.trace_request(
+            "ingest-document",
+            as_type="chain",
+            user_id=str(candidate_id),
+            tags=["feature:ingestion", f"source:{source_type}"],
+            input_data=trace_input,
+            metadata={
+                "request_id": request_id,
+                "document_id": str(document_id),
+                "source_type": source_type,
+            },
+        ) as trace:
+            await _mark_document_parsing(candidate_id, document_id)
+            chunk_count, flag_count = await work()
+            duration_ms = _record_ingestion_success(
+                trace,
+                document_id=document_id,
+                chunk_count=chunk_count,
+                flag_count=flag_count,
+                start=start,
+            )
+            logger.info(
+                "ingestion_job_completed",
+                source_type=source_type,
+                document_id=str(document_id),
+                chunk_count=chunk_count,
+                injection_flag_count=flag_count,
+                duration_ms=duration_ms,
+            )
+    except _INGESTION_BOUNDARY_ERRORS as exc:
+        logger.error(
+            "ingestion_job_failed",
+            source_type=source_type,
+            document_id=str(document_id),
+            error=str(exc),
+        )
+        await _mark_document_failed(candidate_id, document_id, str(exc))
+    finally:
+        tracer.flush()
+        clear_request_context()
+
+
+async def delete_s3_objects_best_effort(
+    s3_service: S3StorageService,
+    keys: list[str],
+    *,
+    skip_key: str | None = None,
+) -> None:
+    """Delete superseded S3 objects after DB commit without failing the caller on S3 errors."""
+    for old_key in keys:
+        if not old_key or old_key == skip_key:
+            continue
+        try:
+            await s3_service.delete_object(old_key)
+        except (BotoCoreError, ClientError) as exc:
+            logger.warning("old_resume_s3_cleanup_failed", s3_key=old_key, error=str(exc))
+
+
 async def ingest_resume_document(
     candidate_id: UUID,
     document_id: UUID,
@@ -307,96 +411,86 @@ async def ingest_resume_document(
     """Parse, sanitize, extract structured profile JSON, chunk, and embed a Resume PDF."""
     gemini = gemini_service or GeminiService()
     s3 = s3_service or S3StorageService()
-    start = time.perf_counter()
-    bind_request_context(request_id=request_id, candidate_id=str(candidate_id))
 
-    tracer = get_tracer()
-    try:
-        async with _get_resume_lock(candidate_id):
-            with tracer.trace_request(
-                "ingest-document",
-                as_type="chain",
-                user_id=str(candidate_id),
-                tags=["feature:ingestion", "source:resume"],
-                input_data={
-                    "document_id": str(document_id),
-                    "source_type": "resume",
-                    "filename": filename,
-                },
-                metadata={
-                    "request_id": request_id,
-                    "document_id": str(document_id),
-                    "source_type": "resume",
-                },
-            ) as trace:
-                async with AsyncSessionLocal() as session:
-                    doc = await _get_candidate_document(session, candidate_id, document_id)
-                    doc.status = "parsing"
-                    await session.commit()
-
-                pdf_bytes = await s3.download_bytes(s3_key)
-                raw_pages = await _parse_pdf_with_ocr_fallback(
-                    pdf_bytes,
-                    content_type=content_type,
-                    filename=filename,
-                    gemini=gemini,
-                )
-                sanitized_pages, flags = _sanitize_pages(raw_pages, source_type="resume")
-                combined_markdown = "\n\n".join(page.text for page in sanitized_pages)
-
-                profile = await gemini.extract_resume_schema(combined_markdown)
-                chunk_payloads = chunk_resume(profile, sanitized_pages=sanitized_pages)
-                embeddings = await gemini.embed_texts(
-                    [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
-                )
-
-                async with AsyncSessionLocal() as session:
-                    doc = await _get_candidate_document(session, candidate_id, document_id)
-                    await session.execute(
-                        update(Candidate)
-                        .where(Candidate.id == candidate_id)
-                        .values(profile_json=profile.model_dump())
-                    )
-                    await _persist_chunks_and_mark_indexed(
-                        session=session,
-                        candidate_id=candidate_id,
-                        document=doc,
-                        chunk_payloads=chunk_payloads,
-                        embeddings=embeddings,
-                        injection_flags=flags,
-                    )
-                    await session.commit()
-                duration_s = max(0.0, time.perf_counter() - start)
-                record_ingestion_job("resume", "indexed", duration_s)
-                trace.update(
-                    output={
-                        "status": "indexed",
-                        "chunk_count": len(chunk_payloads),
-                        "injection_flag_count": len(flags),
-                    },
-                    metadata={"duration_ms": round(duration_s * 1000, 2)},
-                )
-                logger.info(
-                    "ingestion_job_completed",
-                    source_type="resume",
-                    document_id=str(document_id),
-                    chunk_count=len(chunk_payloads),
-                    injection_flag_count=len(flags),
-                    duration_ms=round(duration_s * 1000, 2),
-                )
-    except _INGESTION_BOUNDARY_ERRORS as exc:
-        duration_s = max(0.0, time.perf_counter() - start)
-        record_ingestion_job("resume", "failed", duration_s)
-        logger.error(
-            "ingestion_job_failed",
-            source_type="resume",
-            document_id=str(document_id),
-            error=str(exc),
+    async def _run() -> tuple[int, int]:
+        """Execute resume download, OCR/parse, sanitization, schema extraction, and indexing."""
+        pdf_bytes = await s3.download_bytes(s3_key)
+        raw_pages = await _parse_pdf_with_ocr_fallback(
+            pdf_bytes,
+            content_type=content_type,
+            filename=filename,
+            gemini=gemini,
         )
-        await _mark_document_failed(candidate_id, document_id, str(exc))
-    finally:
-        tracer.flush()
-        clear_request_context()
+        sanitized_pages, flags = _sanitize_pages(raw_pages, source_type="resume")
+        combined_markdown = "\n\n".join(page.text for page in sanitized_pages)
+
+        profile = await gemini.extract_resume_schema(combined_markdown)
+        chunk_payloads = chunk_resume(profile, sanitized_pages=sanitized_pages)
+        if not chunk_payloads:
+            raise ValueError("Resume produced zero indexable chunks after sanitization.")
+        embeddings = await gemini.embed_texts(
+            [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
+        )
+
+        old_s3_keys: list[str] = []
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                select(Candidate.id).where(Candidate.id == candidate_id).with_for_update()
+            )
+            doc = await _get_candidate_document(session, candidate_id, document_id)
+
+            prev_docs = (
+                await session.execute(
+                    select(Document).where(
+                        Document.candidate_id == candidate_id,
+                        Document.source_type == "resume",
+                        Document.id != document_id,
+                    )
+                )
+            ).scalars().all()
+            old_s3_keys = [d.s3_key for d in prev_docs if d.s3_key]
+
+            await session.execute(
+                delete(Chunk).where(
+                    Chunk.candidate_id == candidate_id,
+                    Chunk.source_type == "resume",
+                    Chunk.document_id != document_id,
+                )
+            )
+            for old_doc in prev_docs:
+                await session.delete(old_doc)
+
+            await session.execute(
+                update(Candidate)
+                .where(Candidate.id == candidate_id)
+                .values(profile_json=profile.model_dump())
+            )
+            await _persist_chunks_and_mark_indexed(
+                session=session,
+                candidate_id=candidate_id,
+                document=doc,
+                chunk_payloads=chunk_payloads,
+                embeddings=embeddings,
+                injection_flags=flags,
+            )
+            await session.commit()
+
+        await delete_s3_objects_best_effort(s3, old_s3_keys, skip_key=s3_key)
+        return len(chunk_payloads), len(flags)
+
+    async with _get_resume_lock(candidate_id):
+        await _run_tracked_ingestion(
+            candidate_id=candidate_id,
+            document_id=document_id,
+            source_type="resume",
+            request_id=request_id,
+            trace_input={
+                "document_id": str(document_id),
+                "source_type": "resume",
+                "filename": filename,
+            },
+            work=_run,
+        )
 
 
 async def ingest_pdf_document(
@@ -414,86 +508,50 @@ async def ingest_pdf_document(
     """Parse, sanitize, chunk (page-preserving), and embed a Research/Project/Arch PDF."""
     gemini = gemini_service or GeminiService()
     s3 = s3_service or S3StorageService()
-    start = time.perf_counter()
-    bind_request_context(request_id=request_id, candidate_id=str(candidate_id))
 
-    tracer = get_tracer()
-    try:
-        with tracer.trace_request(
-            "ingest-document",
-            as_type="chain",
-            user_id=str(candidate_id),
-            tags=["feature:ingestion", f"source:{source_type}"],
-            input_data={
-                "document_id": str(document_id),
-                "source_type": source_type,
-                "title": title,
-            },
-            metadata={"request_id": request_id, "document_id": str(document_id), "source_type": source_type},
-        ) as trace:
-            async with AsyncSessionLocal() as session:
-                doc = await _get_candidate_document(session, candidate_id, document_id)
-                doc.status = "parsing"
-                await session.commit()
-
-            pdf_bytes = await s3.download_bytes(s3_key)
-            raw_pages = await _parse_pdf_with_ocr_fallback(
-                pdf_bytes,
-                content_type=content_type,
-                filename=filename,
-                gemini=gemini,
-            )
-            sanitized_pages, flags = _sanitize_pages(raw_pages, source_type=source_type)
-            chunk_payloads = chunk_pdf_pages(source_type, title, sanitized_pages)
-            if not chunk_payloads:
-                raise ValueError("PDF produced zero indexable chunks after sanitization.")
-
-            embeddings = await gemini.embed_texts(
-                [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
-            )
-
-            async with AsyncSessionLocal() as session:
-                doc = await _get_candidate_document(session, candidate_id, document_id)
-                await _persist_chunks_and_mark_indexed(
-                    session=session,
-                    candidate_id=candidate_id,
-                    document=doc,
-                    chunk_payloads=chunk_payloads,
-                    embeddings=embeddings,
-                    injection_flags=flags,
-                )
-                await session.commit()
-            duration_s = max(0.0, time.perf_counter() - start)
-            record_ingestion_job(source_type, "indexed", duration_s)
-            trace.update(
-                output={
-                    "status": "indexed",
-                    "chunk_count": len(chunk_payloads),
-                    "injection_flag_count": len(flags),
-                },
-                metadata={"duration_ms": round(duration_s * 1000, 2)},
-            )
-            logger.info(
-                "ingestion_job_completed",
-                source_type=source_type,
-                document_id=str(document_id),
-                chunk_count=len(chunk_payloads),
-                injection_flag_count=len(flags),
-                duration_ms=round(duration_s * 1000, 2),
-            )
-    except _INGESTION_BOUNDARY_ERRORS as exc:
-        duration_s = max(0.0, time.perf_counter() - start)
-        record_ingestion_job(source_type, "failed", duration_s)
-        logger.error(
-            "ingestion_job_failed",
-            source_type=source_type,
-            document_id=str(document_id),
-            error=str(exc),
+    async def _run() -> tuple[int, int]:
+        """Execute supporting PDF download, OCR/parse, sanitization, chunking, and indexing."""
+        pdf_bytes = await s3.download_bytes(s3_key)
+        raw_pages = await _parse_pdf_with_ocr_fallback(
+            pdf_bytes,
+            content_type=content_type,
+            filename=filename,
+            gemini=gemini,
         )
-        await _mark_document_failed(candidate_id, document_id, str(exc))
-    finally:
-        tracer.flush()
-        clear_request_context()
+        sanitized_pages, flags = _sanitize_pages(raw_pages, source_type=source_type)
+        chunk_payloads = chunk_pdf_pages(source_type, title, sanitized_pages)
+        if not chunk_payloads:
+            raise ValueError("PDF produced zero indexable chunks after sanitization.")
+
+        embeddings = await gemini.embed_texts(
+            [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
+        )
+
+        async with AsyncSessionLocal() as session:
+            doc = await _get_candidate_document(session, candidate_id, document_id)
+            await _persist_chunks_and_mark_indexed(
+                session=session,
+                candidate_id=candidate_id,
+                document=doc,
+                chunk_payloads=chunk_payloads,
+                embeddings=embeddings,
+                injection_flags=flags,
+            )
+            await session.commit()
+        return len(chunk_payloads), len(flags)
+
+    await _run_tracked_ingestion(
+        candidate_id=candidate_id,
+        document_id=document_id,
+        source_type=source_type,
+        request_id=request_id,
+        trace_input={
+            "document_id": str(document_id),
+            "source_type": source_type,
+            "title": title,
+        },
+        work=_run,
+    )
 
 
 async def ingest_github_repo_document(
@@ -509,107 +567,67 @@ async def ingest_github_repo_document(
     """Fetch repo Markdown files, sanitize, chunk by headings, and embed into chunks."""
     gemini = gemini_service or GeminiService()
     github = github_service or GitHubSyncService()
-    start = time.perf_counter()
-    bind_request_context(request_id=request_id, candidate_id=str(candidate_id))
 
-    tracer = get_tracer()
-    try:
-        with tracer.trace_request(
-            "ingest-document",
-            as_type="chain",
-            user_id=str(candidate_id),
-            tags=["feature:ingestion", "source:github_markdown"],
-            input_data={
-                "document_id": str(document_id),
-                "source_type": "github_markdown",
-                "repo": repo_full_name,
-            },
-            metadata={
-                "request_id": request_id,
-                "document_id": str(document_id),
-                "source_type": "github_markdown",
-            },
-        ) as trace:
-            async with AsyncSessionLocal() as session:
-                doc = await _get_candidate_document(session, candidate_id, document_id)
-                doc.status = "parsing"
-                await session.commit()
+    async def _run() -> tuple[int, int]:
+        """Execute GitHub Markdown fetch, sanitization, heading chunking, and indexing."""
+        bundle = pre_fetched_bundle
+        if bundle is None:
+            token = decrypt_token(encrypted_github_token)
+            bundle = await github.fetch_repo_markdown_bundle(token, repo_full_name)
 
-            bundle = pre_fetched_bundle
-            if bundle is None:
-                token = decrypt_token(encrypted_github_token)
-                bundle = await github.fetch_repo_markdown_bundle(token, repo_full_name)
+        all_chunks: list[ChunkPayload] = []
+        all_flags: list[dict[str, Any]] = []
 
-            all_chunks: list[ChunkPayload] = []
-            all_flags: list[dict[str, Any]] = []
-
-            for md_file in bundle.files:
-                cleaned_md, flags = sanitize_text(md_file.content, source_type="github_markdown")
-                for flag in flags:
-                    all_flags.append({**flag, "file_path": md_file.path})
-                if cleaned_md:
-                    all_chunks.extend(
-                        chunk_github_markdown(
-                            repo=bundle.repo,
-                            file_path=md_file.path,
-                            markdown_text=cleaned_md,
-                            source_url=md_file.source_url,
-                        )
+        for md_file in bundle.files:
+            cleaned_md, flags = sanitize_text(md_file.content, source_type="github_markdown")
+            for flag in flags:
+                all_flags.append({**flag, "file_path": md_file.path})
+            if cleaned_md:
+                all_chunks.extend(
+                    chunk_github_markdown(
+                        repo=bundle.repo,
+                        file_path=md_file.path,
+                        markdown_text=cleaned_md,
+                        source_url=md_file.source_url,
                     )
-
-            if not all_chunks:
-                raise ValueError(
-                    f"No Markdown docs (README.md, ARCHITECTURE.md, docs/**/*.md) found in {repo_full_name}."
                 )
 
-            embeddings = await gemini.embed_texts(
-                [(chunk.section_label, chunk.content) for chunk in all_chunks]
+        if not all_chunks:
+            raise ValueError(
+                f"No Markdown docs (README.md, ARCHITECTURE.md, docs/**/*.md) found in {repo_full_name}."
             )
 
-            async with AsyncSessionLocal() as session:
-                doc = await _get_candidate_document(session, candidate_id, document_id)
-                doc.github_commit_sha = bundle.commit_sha
-                doc.source_url = bundle.html_url
-                await _persist_chunks_and_mark_indexed(
-                    session=session,
-                    candidate_id=candidate_id,
-                    document=doc,
-                    chunk_payloads=all_chunks,
-                    embeddings=embeddings,
-                    injection_flags=all_flags,
-                )
-                await session.commit()
-            duration_s = max(0.0, time.perf_counter() - start)
-            record_ingestion_job("github_markdown", "indexed", duration_s)
-            trace.update(
-                output={
-                    "status": "indexed",
-                    "chunk_count": len(all_chunks),
-                    "injection_flag_count": len(all_flags),
-                },
-                metadata={"duration_ms": round(duration_s * 1000, 2)},
-            )
-            logger.info(
-                "ingestion_job_completed",
-                source_type="github_markdown",
-                document_id=str(document_id),
-                chunk_count=len(all_chunks),
-                injection_flag_count=len(all_flags),
-                duration_ms=round(duration_s * 1000, 2),
-            )
-    except _INGESTION_BOUNDARY_ERRORS as exc:
-        duration_s = max(0.0, time.perf_counter() - start)
-        record_ingestion_job("github_markdown", "failed", duration_s)
-        logger.error(
-            "ingestion_job_failed",
-            source_type="github_markdown",
-            document_id=str(document_id),
-            error=str(exc),
+        embeddings = await gemini.embed_texts(
+            [(chunk.section_label, chunk.content) for chunk in all_chunks]
         )
-        await _mark_document_failed(candidate_id, document_id, str(exc))
-    finally:
-        tracer.flush()
-        clear_request_context()
+
+        async with AsyncSessionLocal() as session:
+            doc = await _get_candidate_document(session, candidate_id, document_id)
+            doc.github_commit_sha = bundle.commit_sha
+            doc.source_url = bundle.html_url
+            await _persist_chunks_and_mark_indexed(
+                session=session,
+                candidate_id=candidate_id,
+                document=doc,
+                chunk_payloads=all_chunks,
+                embeddings=embeddings,
+                injection_flags=all_flags,
+            )
+            await session.commit()
+        return len(all_chunks), len(all_flags)
+
+    await _run_tracked_ingestion(
+        candidate_id=candidate_id,
+        document_id=document_id,
+        source_type="github_markdown",
+        request_id=request_id,
+        trace_input={
+            "document_id": str(document_id),
+            "source_type": "github_markdown",
+            "repo": repo_full_name,
+        },
+        work=_run,
+    )
 
 
 async def index_career_insight(
@@ -623,88 +641,81 @@ async def index_career_insight(
     start = time.perf_counter()
 
     tracer = get_tracer()
-    try:
-        with tracer.trace_request(
-            "ingest-document",
-            as_type="chain",
-            user_id=str(candidate_id),
-            tags=["feature:ingestion", "source:career_insight"],
-            input_data={"source_type": "career_insight", "category": insight.category},
-            metadata={
-                "request_id": get_request_context().get("request_id"),
-                "source_type": "career_insight",
-            },
-        ) as trace:
-            cleaned_prompt, prompt_flags = sanitize_text(
-                insight.question_prompt,
-                source_type="career_insight",
-            )
-            cleaned_answer, answer_flags = sanitize_text(
-                insight.answer_text,
-                source_type="career_insight",
-            )
-            flags = prompt_flags + answer_flags
+    with tracer.trace_request(
+        "ingest-document",
+        as_type="chain",
+        user_id=str(candidate_id),
+        tags=["feature:ingestion", "source:career_insight"],
+        input_data={"source_type": "career_insight", "category": insight.category},
+        metadata={
+            "request_id": get_request_context().get("request_id"),
+            "source_type": "career_insight",
+        },
+    ) as trace:
+        cleaned_prompt, prompt_flags = sanitize_text(
+            insight.question_prompt,
+            source_type="career_insight",
+        )
+        cleaned_answer, answer_flags = sanitize_text(
+            insight.answer_text,
+            source_type="career_insight",
+        )
+        flags = prompt_flags + answer_flags
 
-            insight.question_prompt = cleaned_prompt or insight.question_prompt
-            insight.answer_text = cleaned_answer or insight.answer_text
+        insight.question_prompt = cleaned_prompt or insight.question_prompt
+        insight.answer_text = cleaned_answer or insight.answer_text
 
-            doc: Document | None = None
-            if insight.document_id is not None:
-                result = await session.execute(
-                    select(Document).where(
-                        Document.id == insight.document_id,
-                        Document.candidate_id == candidate_id,
-                    )
+        doc: Document | None = None
+        if insight.document_id is not None:
+            result = await session.execute(
+                select(Document).where(
+                    Document.id == insight.document_id,
+                    Document.candidate_id == candidate_id,
                 )
-                doc = result.scalar_one_or_none()
-
-            if doc is None:
-                doc = Document(
-                    candidate_id=candidate_id,
-                    source_type="career_insight",
-                    title=insight.question_prompt[:255],
-                    status="parsing",
-                )
-                session.add(doc)
-                await session.flush()
-                insight.document_id = doc.id
-            else:
-                doc.title = insight.question_prompt[:255]
-                doc.status = "parsing"
-
-            chunk_payloads = chunk_career_insight(
-                category=insight.category,
-                question_prompt=insight.question_prompt,
-                answer_text=insight.answer_text,
             )
-            embeddings = await gemini.embed_texts(
-                [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
-            )
+            doc = result.scalar_one_or_none()
 
-            await _persist_chunks_and_mark_indexed(
-                session=session,
+        if doc is None:
+            doc = Document(
                 candidate_id=candidate_id,
-                document=doc,
-                chunk_payloads=chunk_payloads,
-                embeddings=embeddings,
-                injection_flags=flags,
+                source_type="career_insight",
+                title=insight.question_prompt[:255],
+                status="parsing",
             )
-            await session.commit()
-            await session.refresh(insight)
-            duration_s = max(0.0, time.perf_counter() - start)
-            record_ingestion_job("career_insight", "indexed", duration_s)
-            trace.update(
-                output={
-                    "status": "indexed",
-                    "chunk_count": len(chunk_payloads),
-                    "injection_flag_count": len(flags),
-                },
-                metadata={"document_id": str(doc.id), "duration_ms": round(duration_s * 1000, 2)},
-            )
-            return insight
-    except Exception:
-        record_ingestion_job("career_insight", "failed", max(0.0, time.perf_counter() - start))
-        raise
+            session.add(doc)
+            await session.flush()
+            insight.document_id = doc.id
+        else:
+            doc.title = insight.question_prompt[:255]
+            doc.status = "parsing"
+
+        chunk_payloads = chunk_career_insight(
+            category=insight.category,
+            question_prompt=insight.question_prompt,
+            answer_text=insight.answer_text,
+        )
+        embeddings = await gemini.embed_texts(
+            [(chunk.section_label, chunk.content) for chunk in chunk_payloads]
+        )
+
+        await _persist_chunks_and_mark_indexed(
+            session=session,
+            candidate_id=candidate_id,
+            document=doc,
+            chunk_payloads=chunk_payloads,
+            embeddings=embeddings,
+            injection_flags=flags,
+        )
+        await session.commit()
+        await session.refresh(insight)
+        _record_ingestion_success(
+            trace,
+            document_id=doc.id,
+            chunk_count=len(chunk_payloads),
+            flag_count=len(flags),
+            start=start,
+        )
+        return insight
 
 
 async def delete_document_and_cascade(
@@ -733,10 +744,13 @@ async def delete_document_and_cascade(
     if is_resume:
         remaining = (
             await session.execute(
-                select(Document.id).where(
+                select(Document.id)
+                .where(
                     Document.candidate_id == candidate_id,
                     Document.source_type == "resume",
+                    Document.status == "indexed",
                 )
+                .limit(1)
             )
         ).scalar_one_or_none()
         if remaining is None:

@@ -1,3 +1,5 @@
+"""Pydantic schemas for authenticated candidate profile, documents, GitHub, and insights."""
+
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -40,6 +42,7 @@ class CandidateProfileUpdateRequest(BaseModel):
     @field_validator("slug")
     @classmethod
     def validate_slug_edges(cls, value: str | None) -> str | None:
+        """Reject slugs that begin or end with a hyphen."""
         if value is not None and (value.startswith("-") or value.endswith("-")):
             raise ValueError("Slug cannot start or end with a hyphen.")
         return value

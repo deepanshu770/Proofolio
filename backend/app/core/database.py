@@ -1,3 +1,5 @@
+"""Async SQLAlchemy engine, session factory, and PostgreSQL health probe."""
+
 from collections.abc import AsyncGenerator
 
 from sqlalchemy import text
@@ -13,11 +15,11 @@ from app.core.config import get_settings
 
 
 class Base(DeclarativeBase):
-    """Base SQLAlchemy ORM declarative class."""
+    """Base SQLAlchemy ORM declarative class shared by all models."""
 
 
 def create_engine_from_settings() -> AsyncEngine:
-    """Create an async SQLAlchemy engine from current settings."""
+    """Create and configure the async SQLAlchemy engine from current settings."""
     settings = get_settings()
     return create_async_engine(
         settings.DATABASE_URL,
@@ -37,13 +39,13 @@ AsyncSessionLocal = async_sessionmaker(
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    """Yield an async database session per request."""
+    """Yield an async database session scoped to a single FastAPI request."""
     async with AsyncSessionLocal() as session:
         yield session
 
 
 async def check_database_health() -> bool:
-    """Verify PostgreSQL connectivity and pgvector extension presence."""
+    """Verify PostgreSQL connectivity and that the pgvector extension is installed."""
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")

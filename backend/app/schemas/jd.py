@@ -1,3 +1,5 @@
+"""Pydantic schemas for the 3-step Agentic JD Fit & Gap Matrix pipeline."""
+
 from typing import Literal
 
 from pydantic import BaseModel, Field

@@ -1,3 +1,5 @@
+"""ORM model for ingested candidate source documents (`documents` table)."""
+
 import uuid
 from datetime import datetime
 from typing import Any

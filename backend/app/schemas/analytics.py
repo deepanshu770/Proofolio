@@ -1,3 +1,5 @@
+"""Pydantic response schemas for candidate analytics and query gap summaries."""
+
 from datetime import datetime
 
 from pydantic import BaseModel, Field

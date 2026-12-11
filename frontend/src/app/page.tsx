@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, FileSearch, ShieldCheck } from "lucide-react";
 
-import { auth, signIn, signOut } from "@/auth";
+import { signIn, signOut } from "@/auth";
 import { GitHubIcon } from "@/components/BrandIcons";
+import { getServerSession } from "@/lib/session";
+
+export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const session = await auth();
+  const session = await getServerSession();
 
   return (
     <div className="min-h-screen bg-ledger-canvas text-ledger-ink">
@@ -30,12 +33,19 @@ export default async function HomePage() {
               Sample Portfolio
             </Link>
             {session?.user ? (
-              <Link
-                href="/dashboard"
-                className="rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover"
-              >
-                Dashboard
-              </Link>
+              <div className="flex items-center gap-2.5">
+                {session.isDevBypass && (
+                  <span className="hidden rounded border border-ledger-ink/15 bg-ledger-low px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-ledger-muted sm:inline-block">
+                    Dev Auth Bypass
+                  </span>
+                )}
+                <Link
+                  href="/dashboard"
+                  className="rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover"
+                >
+                  Dashboard
+                </Link>
+              </div>
             ) : (
               <form
                 action={async () => {
@@ -92,19 +102,25 @@ export default async function HomePage() {
                     /u/{session.slug}
                   </Link>
                 )}
-                <form
-                  action={async () => {
-                    "use server";
-                    await signOut();
-                  }}
-                >
-                  <button
-                    type="submit"
-                    className="rounded-lg px-3 py-2.5 text-sm font-medium text-ledger-muted transition hover:text-ledger-ink"
+                {session.isDevBypass ? (
+                  <span className="inline-flex items-center rounded-md border border-ledger-ink/15 bg-ledger-low px-2.5 py-1 font-mono text-[11px] font-medium text-ledger-muted">
+                    Dev Auth Bypass
+                  </span>
+                ) : (
+                  <form
+                    action={async () => {
+                      "use server";
+                      await signOut();
+                    }}
                   >
-                    Sign out
-                  </button>
-                </form>
+                    <button
+                      type="submit"
+                      className="rounded-lg px-3 py-2.5 text-sm font-medium text-ledger-muted transition hover:text-ledger-ink"
+                    >
+                      Sign out
+                    </button>
+                  </form>
+                )}
               </>
             ) : (
               <>

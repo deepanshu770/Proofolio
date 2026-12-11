@@ -1,3 +1,5 @@
+"""Shared FastAPI authentication, Redis, SSE headers, and rate-limiter dependencies."""
+
 import time
 import uuid
 from collections.abc import Callable, Coroutine
@@ -8,13 +10,21 @@ import redis.asyncio as aioredis
 from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import get_db
 from app.core.logging import bind_request_context
-from app.core.metrics import record_rate_limit_hit
 from app.core.redis_client import get_redis_client
 from app.core.security import SecurityError, verify_access_jwt, verify_internal_secret
+from app.services.dev_auth import is_dev_auth_bypass_enabled, upsert_dev_mock_candidate
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+SSE_RESPONSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
 
 
 @dataclass(frozen=True)
@@ -37,10 +47,30 @@ async def require_internal_secret(
 
 
 async def get_current_candidate(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
 ) -> AuthenticatedCandidate:
     """Authenticate candidate dashboard endpoints using Authorization: Bearer <jwt>."""
-    if credentials is None or not credentials.credentials:
+    if credentials is None:
+        if request.headers.get("authorization") is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid authorization header.",
+            )
+        if is_dev_auth_bypass_enabled():
+            candidate = await upsert_dev_mock_candidate(db)
+            bind_request_context(candidate_id=str(candidate.id))
+            return AuthenticatedCandidate(
+                candidate_id=candidate.id,
+                slug=candidate.slug,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token.",
+        )
+
+    if not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing bearer token.",
@@ -67,6 +97,7 @@ def get_redis_dependency() -> aioredis.Redis:
 
 
 def _extract_client_ip(request: Request) -> str:
+    """Resolve the originating client IP from `X-Forwarded-For` or socket metadata."""
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         first_ip = forwarded.split(",")[0].strip()
@@ -88,6 +119,7 @@ def rate_limit(
         request: Request,
         redis: Annotated[aioredis.Redis, Depends(get_redis_dependency)],
     ) -> None:
+        """Enforce the sliding-window request limit for the current client IP."""
         client_ip = _extract_client_ip(request)
         key = f"ratelimit:{action}:{client_ip}"
         now_ms = int(time.time() * 1000)
@@ -100,7 +132,6 @@ def rate_limit(
             _, current_count = await pipe.execute()
 
             if int(current_count) >= limit:
-                record_rate_limit_hit(action)
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=f"Rate limit exceeded for {action}. Max {limit} requests per {window_seconds // 60} minutes.",

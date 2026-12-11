@@ -1,3 +1,5 @@
+"""ORM model for per-candidate recruiter views and RAG telemetry events."""
+
 import uuid
 from datetime import datetime
 
@@ -9,7 +11,7 @@ from app.core.database import Base
 
 
 class AnalyticsEvent(Base):
-    """Recruiter activity and RAG telemetry per candidate."""
+    """Recruiter activity and RAG telemetry event scoped to a candidate."""
 
     __tablename__ = "analytics_events"
     __table_args__ = (

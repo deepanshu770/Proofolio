@@ -1,3 +1,5 @@
+"""Pydantic schemas for zero-login public portfolio, RAG chat, and SSE citations."""
+
 from typing import Any, Literal
 from uuid import UUID
 

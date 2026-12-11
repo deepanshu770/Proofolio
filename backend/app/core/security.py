@@ -1,3 +1,5 @@
+"""Cryptographic helpers for Fernet token encryption, HS256 JWTs, and internal secrets."""
+
 import hmac
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -13,7 +15,7 @@ class SecurityError(ValueError):
 
 
 def _get_fernet() -> Fernet:
-    """Return a Fernet instance configured from settings."""
+    """Instantiate a Fernet cipher from the configured GITHUB_TOKEN_ENCRYPTION_KEY."""
     settings = get_settings()
     key = settings.GITHUB_TOKEN_ENCRYPTION_KEY.strip()
     try:
@@ -23,14 +25,14 @@ def _get_fernet() -> Fernet:
 
 
 def encrypt_token(plaintext: str) -> str:
-    """Encrypt a sensitive OAuth token with Fernet symmetric encryption."""
+    """Encrypt a sensitive OAuth token at rest using Fernet symmetric encryption."""
     if not plaintext:
         raise SecurityError("Cannot encrypt an empty token.")
     return _get_fernet().encrypt(plaintext.encode("utf-8")).decode("utf-8")
 
 
 def decrypt_token(ciphertext: str) -> str:
-    """Decrypt a Fernet-encrypted token."""
+    """Decrypt a Fernet-encrypted OAuth token and reject tampered ciphertexts."""
     if not ciphertext:
         raise SecurityError("Cannot decrypt an empty ciphertext.")
     try:
@@ -44,7 +46,7 @@ def create_access_jwt(
     slug: str,
     expires_in_seconds: int | None = None,
 ) -> str:
-    """Mint an HS256 JWT for authenticated candidate API requests."""
+    """Mint a signed HS256 JWT containing the candidate ID and portfolio slug."""
     settings = get_settings()
     ttl = expires_in_seconds or settings.BACKEND_JWT_EXPIRE_SECONDS
     now = datetime.now(UTC)
@@ -62,7 +64,7 @@ def create_access_jwt(
 
 
 def verify_access_jwt(token: str) -> dict[str, Any]:
-    """Verify and decode an HS256 candidate JWT."""
+    """Verify an HS256 candidate JWT and return its decoded claims."""
     settings = get_settings()
     try:
         payload = jwt.decode(
@@ -79,7 +81,7 @@ def verify_access_jwt(token: str) -> dict[str, Any]:
 
 
 def verify_internal_secret(provided_secret: str | None) -> bool:
-    """Compare X-Internal-Secret in constant time."""
+    """Compare the provided `X-Internal-Secret` header in constant time."""
     if not provided_secret:
         return False
     settings = get_settings()

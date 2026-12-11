@@ -1,3 +1,5 @@
+"""ORM model for candidate-authored Q&A career insights (`career_insights` table)."""
+
 import uuid
 from datetime import datetime
 

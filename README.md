@@ -24,7 +24,7 @@ flowchart LR
   API -->|"Response Cache & Sliding-Window Rate Limit"| Redis["Redis 7"]
   API -->|"PDF Storage & Presigned URLs (IAM Role / MinIO)"| S3["Amazon S3 / MinIO"]
   API -->|"Generation & 768d Embeddings"| Gemini["Google GenAI SDK"]
-  API -.->|"PII-Scrubbed OTel Traces & Cost Tracking"| Obs["Langfuse v5 + Prometheus"]
+  API -.->|"PII-Scrubbed OTel Traces & Cost Tracking"| Obs["Langfuse v5"]
 ```
 
 ### How It Works
@@ -86,7 +86,7 @@ Measured via `python backend/evals/benchmark_rag_vs_long_context.py --dry-run` (
 | **Backend** | FastAPI, Python 3.12, SQLAlchemy 2.0 (`asyncpg`), Alembic, `pymupdf4llm`, `boto3`, `google-genai` |
 | **Data & Cache** | PostgreSQL 16 + `pgvector` (768-dim HNSW + GIN `tsvector`), Redis 7 (`hiredis`) |
 | **Storage** | MinIO (local dev) / Amazon S3 + IAM Role (production) |
-| **Observability** | Structlog (JSON), Prometheus (`/metrics`), OpenTelemetry, Langfuse v5 (`https://us.cloud.langfuse.com`) |
+| **Observability** | Structlog (JSON), OpenTelemetry, Langfuse v5 (`https://us.cloud.langfuse.com`) |
 | **Infra & Deploy** | Terraform, Docker Compose, Caddy 2 (auto-TLS + unbuffered SSE), GitHub Actions → ECR → AWS SSM |
 
 ---

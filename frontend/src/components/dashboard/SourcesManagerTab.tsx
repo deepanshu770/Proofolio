@@ -51,7 +51,8 @@ export function SourcesManagerTab({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  const existingResume = documents.find((d) => d.source_type === "resume") ?? null;
+  const existingResume =
+    documents.find((d) => d.source_type === "resume" && d.status === "indexed") ?? null;
   const resumeInFlight = documents.some(
     (d) => d.source_type === "resume" && (d.status === "queued" || d.status === "parsing"),
   );
@@ -227,7 +228,7 @@ export function SourcesManagerTab({
           <p className="mt-1 text-xs leading-relaxed text-ledger-muted">
             Extracts structured profile JSON and indexes entity chunks. Max 15 MB.{" "}
             {existingResume && !resumeInFlight
-              ? "Uploading a new resume replaces your previous resume and parsed profile."
+              ? "Uploading a new resume replaces your previous resume and parsed profile only after parsing succeeds."
               : ""}
           </p>
           <label

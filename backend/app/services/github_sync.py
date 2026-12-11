@@ -1,7 +1,10 @@
+"""GitHub REST API v3 client for listing candidate repositories and syncing Markdown docs."""
+
 import asyncio
 import base64
 import re
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
@@ -38,7 +41,7 @@ class GitHubRepoBundle:
 
 
 def validate_repo_full_name(repo: str) -> str:
-    """Ensure repo matches owner/name format to prevent path traversal."""
+    """Ensure `repo` matches `owner/name` format to prevent path traversal."""
     cleaned = repo.strip()
     if not _REPO_NAME_RE.match(cleaned) or ".." in cleaned:
         raise GitHubSyncError(f"Invalid GitHub repository identifier: '{repo}'.")
@@ -46,21 +49,31 @@ def validate_repo_full_name(repo: str) -> str:
 
 
 def is_target_markdown_path(path: str) -> bool:
-    """Return True if path is README.md, ARCHITECTURE.md, or docs/**/*.md."""
+    """Return True if `path` is `README.md`, `ARCHITECTURE.md`, or under `docs/**/*.md`."""
     lowered = path.strip().lower()
     if lowered in _ROOT_DOC_NAMES:
         return True
     return lowered.startswith("docs/") and lowered.endswith(".md")
 
 
+def _decode_blob_content(blob_data: dict[str, Any]) -> str:
+    """Decode a GitHub Git Blob payload from base64 or plain text into UTF-8."""
+    if blob_data.get("encoding") == "base64":
+        raw_bytes = base64.b64decode(blob_data.get("content", ""))
+        return raw_bytes.decode("utf-8", errors="replace")
+    return str(blob_data.get("content") or "")
+
+
 class GitHubSyncService:
     """Async GitHub REST API v3 client for listing repos and syncing Markdown docs."""
 
     def __init__(self, base_url: str = "https://api.github.com") -> None:
+        """Initialize the service targeting `base_url` (overridable for tests)."""
         self._base_url = base_url.rstrip("/")
 
     @staticmethod
     def _headers(access_token: str) -> dict[str, str]:
+        """Build authenticated GitHub REST v3 request headers."""
         return {
             "Authorization": f"Bearer {access_token}",
             "Accept": "application/vnd.github+json",
@@ -83,27 +96,25 @@ class GitHubSyncService:
         if resp.status_code != 200:
             raise GitHubSyncError(f"GitHub API error ({resp.status_code}): {resp.text[:200]}")
 
-        repos: list[GitHubRepoItem] = []
-        for item in resp.json():
-            repos.append(
-                GitHubRepoItem(
-                    full_name=item["full_name"],
-                    name=item["name"],
-                    description=item.get("description"),
-                    html_url=item["html_url"],
-                    default_branch=item.get("default_branch") or "main",
-                    private=bool(item.get("private", False)),
-                    updated_at=item.get("updated_at"),
-                )
+        return [
+            GitHubRepoItem(
+                full_name=item["full_name"],
+                name=item["name"],
+                description=item.get("description"),
+                html_url=item["html_url"],
+                default_branch=item.get("default_branch") or "main",
+                private=bool(item.get("private", False)),
+                updated_at=item.get("updated_at"),
             )
-        return repos
+            for item in resp.json()
+        ]
 
     async def get_repo_head(
         self,
         access_token: str,
         repo_full_name: str,
     ) -> tuple[str, str, str]:
-        """Return (default_branch, html_url, latest_commit_sha) for a repository."""
+        """Return `(default_branch, html_url, latest_commit_sha)` for a repository."""
         repo = validate_repo_full_name(repo_full_name)
         headers = self._headers(access_token)
 
@@ -162,7 +173,8 @@ class GitHubSyncService:
 
             semaphore = asyncio.Semaphore(6)
 
-            async def _fetch_blob(item: dict) -> GitHubMarkdownFile | None:
+            async def _fetch_blob(item: dict[str, Any]) -> GitHubMarkdownFile | None:
+                """Fetch and decode one Git blob within the concurrency semaphore."""
                 blob_sha = item["sha"]
                 file_path = item["path"]
                 async with semaphore:
@@ -172,16 +184,10 @@ class GitHubSyncService:
                     )
                 if blob_resp.status_code != 200:
                     return None
-                blob_data = blob_resp.json()
-                if blob_data.get("encoding") == "base64":
-                    raw_bytes = base64.b64decode(blob_data.get("content", ""))
-                    text = raw_bytes.decode("utf-8", errors="replace")
-                else:
-                    text = str(blob_data.get("content") or "")
                 return GitHubMarkdownFile(
                     path=file_path,
                     source_url=f"{html_url}/blob/{default_branch}/{file_path}",
-                    content=text,
+                    content=_decode_blob_content(blob_resp.json()),
                 )
 
             fetched = await asyncio.gather(*(_fetch_blob(item) for item in selected_items))

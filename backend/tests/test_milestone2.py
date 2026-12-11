@@ -528,7 +528,9 @@ async def test_candidate_ingestion_delete_cascade_and_isolation() -> None:
 
 
 async def test_single_resume_parse_lock_and_replacement() -> None:
-    """Only one resume may parse at a time; uploading a new resume deletes all previous resume data."""
+    """Only one resume may parse at a time; failed replacements preserve old resume data until retry succeeds."""
+    from google.genai.errors import APIError
+
     fake_gemini = GeminiService(client=_FakeGeminiClient())
     s3 = S3StorageService()
     cand_id = uuid.uuid4()
@@ -567,6 +569,12 @@ async def test_single_resume_parse_lock_and_replacement() -> None:
             first_s3_key = docs_1[0]["s3_key"]
             uploaded_s3_keys.append(first_s3_key)
 
+            async with AsyncSessionLocal() as session:
+                v1_chunks = (
+                    await session.execute(select(Chunk).where(Chunk.document_id == first_doc_id))
+                ).scalars().all()
+                assert len(v1_chunks) >= 1
+
             # 2. Simulate active parse in flight -> second upload must return 409 Conflict
             async with AsyncSessionLocal() as session:
                 doc_row = (
@@ -599,7 +607,45 @@ async def test_single_resume_parse_lock_and_replacement() -> None:
             assert paper_resp.status_code == 202
             paper_doc_id = uuid.UUID(paper_resp.json()["document_id"])
 
-            # 3. Upload replacement resume -> previous resume doc, chunks, & S3 object deleted cleanly
+            # 2b. Simulate Gemini 503 Unavailable on replacement upload -> old resume MUST stay intact
+            class _UnavailableGeminiClient(_FakeGeminiClient):
+                async def _generate_content(self, model: str, contents: str, config) -> object:
+                    raise APIError(
+                        503,
+                        {"error": {"message": "Model is temporarily unavailable"}},
+                    )
+
+            app.dependency_overrides[get_gemini_service] = lambda: GeminiService(
+                client=_UnavailableGeminiClient()
+            )
+            failed_resp = await client.post(
+                "/api/candidate/documents/resume",
+                headers=headers,
+                files={"file": ("resume-failed.pdf", pdf_bytes, "application/pdf")},
+            )
+            assert failed_resp.status_code == 202, failed_resp.text
+            failed_doc_id = uuid.UUID(failed_resp.json()["document_id"])
+
+            docs_after_fail = (await client.get("/api/candidate/documents", headers=headers)).json()
+            failed_doc = next(d for d in docs_after_fail if d["id"] == str(failed_doc_id))
+            kept_doc = next(d for d in docs_after_fail if d["id"] == str(first_doc_id))
+            assert failed_doc["status"] == "failed"
+            assert failed_doc["error_message"]
+            assert kept_doc["status"] == "indexed"
+            uploaded_s3_keys.append(failed_doc["s3_key"])
+
+            # Previous S3 object, chunks, and profile_json must all still exist
+            assert await s3.download_bytes(first_s3_key) == pdf_bytes
+            me_after_fail = (await client.get("/api/candidate/me", headers=headers)).json()
+            assert me_after_fail["profile_json"]["full_name"] == "Ada Lovelace"
+            async with AsyncSessionLocal() as session:
+                kept_chunks = (
+                    await session.execute(select(Chunk).where(Chunk.document_id == first_doc_id))
+                ).scalars().all()
+                assert len(kept_chunks) == len(v1_chunks)
+
+            # 3. Retry replacement with working Gemini -> old indexed & failed docs/chunks/S3 deleted
+            app.dependency_overrides[get_gemini_service] = lambda: fake_gemini
             second_resp = await client.post(
                 "/api/candidate/documents/resume",
                 headers=headers,
@@ -607,7 +653,7 @@ async def test_single_resume_parse_lock_and_replacement() -> None:
             )
             assert second_resp.status_code == 202, second_resp.text
             second_doc_id = uuid.UUID(second_resp.json()["document_id"])
-            assert second_doc_id != first_doc_id
+            assert second_doc_id not in (first_doc_id, failed_doc_id)
 
             docs_2 = (await client.get("/api/candidate/documents", headers=headers)).json()
             resume_docs = [d for d in docs_2 if d["source_type"] == "resume"]
@@ -615,24 +661,31 @@ async def test_single_resume_parse_lock_and_replacement() -> None:
             assert len(resume_docs) == 1
             assert resume_docs[0]["id"] == str(second_doc_id)
             assert resume_docs[0]["title"] == "resume-v2.pdf"
+            assert resume_docs[0]["status"] == "indexed"
             assert len(paper_docs) == 1
             uploaded_s3_keys.append(resume_docs[0]["s3_key"])
             if paper_docs[0].get("s3_key"):
                 uploaded_s3_keys.append(paper_docs[0]["s3_key"])
 
-            # Confirm old resume S3 object was deleted from MinIO
+            # Confirm old resume S3 objects were deleted from MinIO
             with pytest.raises(ClientError):
                 await s3.download_bytes(first_s3_key)
+            with pytest.raises(ClientError):
+                await s3.download_bytes(failed_doc["s3_key"])
 
-            # Confirm old resume document and chunks are completely gone
+            # Confirm old resume documents and chunks are completely gone
             async with AsyncSessionLocal() as session:
                 old_doc = (
                     await session.execute(select(Document).where(Document.id == first_doc_id))
+                ).scalar_one_or_none()
+                old_failed_doc = (
+                    await session.execute(select(Document).where(Document.id == failed_doc_id))
                 ).scalar_one_or_none()
                 old_chunks = (
                     await session.execute(select(Chunk).where(Chunk.document_id == first_doc_id))
                 ).scalars().all()
                 assert old_doc is None
+                assert old_failed_doc is None
                 assert old_chunks == []
     finally:
         app.dependency_overrides.clear()

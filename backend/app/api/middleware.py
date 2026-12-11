@@ -1,3 +1,5 @@
+"""Pure ASGI observability middleware for request IDs and structured access logs."""
+
 import time
 import uuid
 
@@ -8,13 +10,13 @@ from app.core.logging import (
     clear_request_context,
     get_logger,
 )
-from app.core.metrics import record_http_request
 
 logger = get_logger(__name__)
-_LOW_NOISE_ROUTES = frozenset({"/health", "/metrics"})
+_LOW_NOISE_ROUTES = frozenset({"/health"})
 
 
 def _resolve_route_template(scope: Scope) -> str:
+    """Return the matched FastAPI route template for structured access logs."""
     route = scope.get("route")
     path_format = getattr(route, "path_format", None)
     if isinstance(path_format, str) and path_format:
@@ -26,6 +28,7 @@ def _resolve_route_template(scope: Scope) -> str:
 
 
 def _extract_request_id(headers: list[tuple[bytes, bytes]]) -> str:
+    """Return the incoming `X-Request-ID` header value or generate a fresh UUID4."""
     for raw_name, raw_val in headers:
         if raw_name.lower() == b"x-request-id":
             candidate = raw_val.decode("latin-1").strip()
@@ -39,6 +42,7 @@ def _upsert_header(
     name: bytes,
     value: bytes,
 ) -> list[tuple[bytes, bytes]]:
+    """Replace or append a case-insensitive header entry in an ASGI header list."""
     lower_name = name.lower()
     filtered = [(k, v) for k, v in headers if k.lower() != lower_name]
     filtered.append((name, value))
@@ -46,12 +50,14 @@ def _upsert_header(
 
 
 class ObservabilityMiddleware:
-    """Pure ASGI middleware for X-Request-ID propagation, RED metrics, and JSON logs."""
+    """Pure ASGI middleware for `X-Request-ID` propagation and JSON access logs."""
 
     def __init__(self, app: ASGIApp) -> None:
+        """Store the wrapped ASGI application."""
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Wrap HTTP requests with request-ID binding, latency tracking, and access logging."""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -67,6 +73,7 @@ class ObservabilityMiddleware:
         route_template = "unmatched"
 
         async def send_wrapper(message: Message) -> None:
+            """Capture status code and inject `X-Request-ID` on response start."""
             nonlocal status_code, route_template
             if message["type"] == "http.response.start":
                 status_code = int(message.get("status", 500))
@@ -97,7 +104,6 @@ class ObservabilityMiddleware:
             latency_ms = round(duration_seconds * 1000.0, 2)
             route_template = _resolve_route_template(scope)
             bind_request_context(route=route_template)
-            record_http_request(method, route_template, status_code, duration_seconds)
 
             log_fn = logger.debug if route_template in _LOW_NOISE_ROUTES else logger.info
             log_fn(

@@ -1,8 +1,9 @@
+"""Prompt-injection sanitizer for untrusted candidate PDFs, Markdown, and insights."""
+
 import re
 from typing import Any
 
 from app.core.logging import get_logger
-from app.core.metrics import record_prompt_injection
 from app.core.tracing import get_tracer
 
 logger = get_logger(__name__)
@@ -88,35 +89,25 @@ _DIRECTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 _EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
 
 
-def sanitize_text(
-    raw_text: str,
-    source_type: str = "unknown",
-) -> tuple[str, list[dict[str, Any]]]:
-    """Strip hidden characters/comments and redact prompt-injection directives.
-
-    Returns (cleaned_text, flags_list) where flags_list contains structured
-    records of detected anomalies for audit storage in documents.injection_flags.
-    """
-    if not raw_text:
-        return "", []
-
-    flags: list[dict[str, Any]] = []
-    text = raw_text
-
-    # 1. Strip invisible zero-width and directional override Unicode chars
+def _strip_zero_width_chars(text: str, flags: list[dict[str, Any]]) -> str:
+    """Remove zero-width and directional override characters, recording an audit flag."""
     zw_matches = _ZERO_WIDTH_RE.findall(text)
-    if zw_matches:
-        flags.append(
-            {
-                "type": "zero_width_unicode",
-                "count": len(zw_matches),
-                "detail": "Stripped invisible zero-width/directional Unicode characters.",
-            }
-        )
-        text = _ZERO_WIDTH_RE.sub("", text)
+    if not zw_matches:
+        return text
+    flags.append(
+        {
+            "type": "zero_width_unicode",
+            "count": len(zw_matches),
+            "detail": "Stripped invisible zero-width/directional Unicode characters.",
+        }
+    )
+    return _ZERO_WIDTH_RE.sub("", text)
 
-    # 2. Strip HTML comments and inspect their contents for embedded directives
+
+def _strip_hidden_markup(text: str, flags: list[dict[str, Any]]) -> str:
+    """Remove HTML comments and visually hidden HTML/CSS blocks, recording audit flags."""
     def _replace_comment(match: re.Match[str]) -> str:
+        """Strip an HTML comment and record non-empty inner text as an audit flag."""
         inner = match.group(1).strip()
         if inner:
             flags.append(
@@ -128,56 +119,58 @@ def sanitize_text(
             )
         return ""
 
-    text = _HTML_COMMENT_RE.sub(_replace_comment, text)
-
-    # 3. Strip hidden HTML/CSS elements (e.g. display:none or white-on-white)
     def _replace_hidden_span(match: re.Match[str]) -> str:
-        inner = match.group(1).strip()
+        """Strip a visually hidden HTML element and record an audit flag."""
         flags.append(
             {
                 "type": "hidden_html_element",
-                "excerpt": inner[:160],
+                "excerpt": match.group(1).strip()[:160],
                 "detail": "Stripped visually hidden HTML element.",
             }
         )
         return ""
 
-    text = _HIDDEN_HTML_SPAN_RE.sub(_replace_hidden_span, text)
+    without_comments = _HTML_COMMENT_RE.sub(_replace_comment, text)
+    return _HIDDEN_HTML_SPAN_RE.sub(_replace_hidden_span, without_comments)
 
-    # 4. Line-by-line directive heuristic scan
+
+def _redact_directive_lines(text: str, flags: list[dict[str, Any]]) -> str:
+    """Replace lines matching prompt-injection directive patterns with a redaction marker."""
     cleaned_lines: list[str] = []
     for line_num, line in enumerate(text.splitlines(), start=1):
-        matched_rule: str | None = None
-        for rule_name, pattern in _DIRECTIVE_PATTERNS:
-            if pattern.search(line):
-                matched_rule = rule_name
-                break
-
-        if matched_rule is not None:
-            flags.append(
-                {
-                    "type": "prompt_injection_directive",
-                    "rule": matched_rule,
-                    "line": line_num,
-                    "excerpt": line.strip()[:200],
-                }
-            )
-            cleaned_lines.append("[REDACTED_DIRECTIVE]")
-        else:
+        matched_rule = next(
+            (rule_name for rule_name, pattern in _DIRECTIVE_PATTERNS if pattern.search(line)),
+            None,
+        )
+        if matched_rule is None:
             cleaned_lines.append(line)
+            continue
+        flags.append(
+            {
+                "type": "prompt_injection_directive",
+                "rule": matched_rule,
+                "line": line_num,
+                "excerpt": line.strip()[:200],
+            }
+        )
+        cleaned_lines.append("[REDACTED_DIRECTIVE]")
+    return "\n".join(cleaned_lines)
 
-    cleaned = "\n".join(cleaned_lines)
-    cleaned = _EXCESS_BLANK_LINES_RE.sub("\n\n", cleaned).strip()
 
+def _record_guardrail_telemetry(
+    source_type: str,
+    raw_char_count: int,
+    flags: list[dict[str, Any]],
+) -> None:
+    """Emit warning logs and Langfuse guardrail observations."""
     with get_tracer().observe(
         "guardrail",
         "sanitize-untrusted-content",
-        input_data={"source_type": source_type, "char_count": len(raw_text)},
+        input_data={"source_type": source_type, "char_count": raw_char_count},
     ) as guardrail_obs:
         for flag in flags:
             flag_type = str(flag.get("type", "unknown"))
             severity = "high" if flag_type == "prompt_injection_directive" else "medium"
-            record_prompt_injection(source_type, severity)
             logger.warning(
                 "prompt_injection_detected",
                 source_type=source_type,
@@ -194,4 +187,24 @@ def sanitize_text(
             level="WARNING" if flags else "DEFAULT",
         )
 
+
+def sanitize_text(
+    raw_text: str,
+    source_type: str = "unknown",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Strip hidden characters/markup and redact prompt-injection directives.
+
+    Returns `(cleaned_text, flags_list)` where `flags_list` holds structured
+    anomaly records persisted in `documents.injection_flags`.
+    """
+    if not raw_text:
+        return "", []
+
+    flags: list[dict[str, Any]] = []
+    text = _strip_zero_width_chars(raw_text, flags)
+    text = _strip_hidden_markup(text, flags)
+    text = _redact_directive_lines(text, flags)
+    cleaned = _EXCESS_BLANK_LINES_RE.sub("\n\n", text).strip()
+
+    _record_guardrail_telemetry(source_type, len(raw_text), flags)
     return cleaned, flags

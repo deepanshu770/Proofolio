@@ -1,3 +1,5 @@
+"""Non-blocking LLM and pipeline tracing wrapper over Langfuse (v5/v2) and OpenTelemetry."""
+
 import re
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
@@ -16,7 +18,6 @@ _ACTIVE_HANDLE: ContextVar["TraceObservationHandle | None"] = ContextVar(
     "prooffolio_active_trace_handle",
     default=None,
 )
-
 _OBSERVATION_V2_METHODS = {
     "generation": "generation",
     "embedding": "generation",
@@ -24,7 +25,7 @@ _OBSERVATION_V2_METHODS = {
 
 
 def _safe_call(action: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Execute a telemetry hook without ever interrupting user traffic."""
+    """Execute a telemetry hook safely so export errors never interrupt user traffic."""
     try:
         return fn(*args, **kwargs)
     except Exception as exc:  # noqa: BLE001
@@ -33,8 +34,32 @@ def _safe_call(action: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -
 
 
 def _scrub_span_text(value: str) -> str:
-    scrubbed = _scrub_string(value)
-    return _EMAIL_RE.sub("[REDACTED_EMAIL]", scrubbed)
+    """Redact credentials and email addresses from span attribute strings."""
+    return _EMAIL_RE.sub("[REDACTED_EMAIL]", _scrub_string(value))
+
+
+def _set_otel_attributes(otel_span: Any, attributes: dict[str, Any] | None) -> None:
+    """Attach non-null metadata/update attributes onto an active OpenTelemetry span."""
+    if otel_span is None or not attributes:
+        return
+    for key, val in attributes.items():
+        if val is not None:
+            _safe_call(
+                "otel.set_attribute",
+                otel_span.set_attribute,
+                f"prooffolio.{key}",
+                str(val)[:512],
+            )
+
+
+@contextmanager
+def _bind_active_handle(handle: "TraceObservationHandle") -> Generator["TraceObservationHandle"]:
+    """Bind `handle` as the active ContextVar trace handle for nested observations."""
+    token = _ACTIVE_HANDLE.set(handle)
+    try:
+        yield handle
+    finally:
+        _ACTIVE_HANDLE.reset(token)
 
 
 def mask_langfuse_otel_spans(*, params: Any) -> Any:
@@ -59,7 +84,7 @@ def mask_langfuse_otel_spans(*, params: Any) -> Any:
 
 
 class TraceObservationHandle:
-    """Uniform wrapper over Langfuse v5 observations, mock v2 clients, and OTel spans."""
+    """Uniform observation handle wrapping Langfuse v5 observations, v2 spans, and OTel spans."""
 
     def __init__(
         self,
@@ -67,6 +92,7 @@ class TraceObservationHandle:
         observation: Any | None = None,
         otel_span: Any | None = None,
     ) -> None:
+        """Initialize a handle with optional Langfuse client, observation, and OTel span."""
         self._client = langfuse_client
         self._observation = observation
         self._otel_span = otel_span
@@ -87,6 +113,7 @@ class TraceObservationHandle:
         status_message: str | None = None,
         **extra: Any,
     ) -> None:
+        """Update inputs, outputs, usage, cost, or status on the wrapped observation."""
         payload: dict[str, Any] = {
             "input": input if input is not None else input_data,
             "output": output,
@@ -101,18 +128,12 @@ class TraceObservationHandle:
             **extra,
         }
         filtered = {k: v for k, v in payload.items() if v is not None}
+        if not filtered:
+            return
 
-        if self._observation is not None and hasattr(self._observation, "update") and filtered:
+        if self._observation is not None and hasattr(self._observation, "update"):
             _safe_call("observation.update", self._observation.update, **filtered)
-
-        if self._otel_span is not None:
-            for key, val in filtered.items():
-                _safe_call(
-                    "otel.set_attribute",
-                    self._otel_span.set_attribute,
-                    f"prooffolio.{key}",
-                    str(val)[:512],
-                )
+        _set_otel_attributes(self._otel_span, filtered)
 
     @contextmanager
     def observation(
@@ -125,6 +146,7 @@ class TraceObservationHandle:
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Generator["TraceObservationHandle"]:
+        """Open a child observation (Langfuse v5 native, v2 fallback, or no-op)."""
         if self._client is not None and hasattr(self._client, "start_as_current_observation"):
             obs_kwargs: dict[str, Any] = {
                 "name": name,
@@ -136,19 +158,17 @@ class TraceObservationHandle:
                 obs_kwargs["model"] = model
             if model_parameters is not None:
                 obs_kwargs["model_parameters"] = model_parameters
+
             cm = _safe_call(
                 f"langfuse.start_{as_type}",
                 self._client.start_as_current_observation,
                 **obs_kwargs,
             )
             if cm is not None:
-                with cm as obs:
-                    handle = TraceObservationHandle(self._client, obs, None)
-                    token = _ACTIVE_HANDLE.set(handle)
-                    try:
-                        yield handle
-                    finally:
-                        _ACTIVE_HANDLE.reset(token)
+                with cm as obs, _bind_active_handle(
+                    TraceObservationHandle(self._client, obs, None)
+                ) as handle:
+                    yield handle
                 return
 
         v2_method_name = _OBSERVATION_V2_METHODS.get(as_type, "span")
@@ -157,13 +177,14 @@ class TraceObservationHandle:
             kwargs: dict[str, Any] = {"name": name, "input": input_data, "metadata": metadata}
             if model is not None and v2_method_name == "generation":
                 kwargs["model"] = model
+
             child = _safe_call(f"observation.{v2_method_name}", creator, **kwargs)
-            handle = TraceObservationHandle(self._client, child, None)
-            token = _ACTIVE_HANDLE.set(handle)
             try:
-                yield handle
+                with _bind_active_handle(
+                    TraceObservationHandle(self._client, child, None)
+                ) as handle:
+                    yield handle
             finally:
-                _ACTIVE_HANDLE.reset(token)
                 if child is not None and hasattr(child, "end"):
                     _safe_call(f"observation.{v2_method_name}.end", child.end)
             return
@@ -178,6 +199,7 @@ class TraceObservationHandle:
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Generator["TraceObservationHandle"]:
+        """Open a generic `span` child observation."""
         with self.observation("span", name, input_data=input_data, metadata=metadata) as handle:
             yield handle
 
@@ -189,6 +211,7 @@ class TraceObservationHandle:
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Generator["TraceObservationHandle"]:
+        """Open a `chain` child observation for multi-step orchestration."""
         with self.observation("chain", name, input_data=input_data, metadata=metadata) as handle:
             yield handle
 
@@ -200,6 +223,7 @@ class TraceObservationHandle:
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Generator["TraceObservationHandle"]:
+        """Open a `retriever` child observation for search/retrieval calls."""
         with self.observation("retriever", name, input_data=input_data, metadata=metadata) as handle:
             yield handle
 
@@ -211,6 +235,7 @@ class TraceObservationHandle:
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Generator["TraceObservationHandle"]:
+        """Open a `guardrail` child observation for sanitization/safety checks."""
         with self.observation("guardrail", name, input_data=input_data, metadata=metadata) as handle:
             yield handle
 
@@ -223,6 +248,7 @@ class TraceObservationHandle:
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Generator["TraceObservationHandle"]:
+        """Open an `embedding` child observation for vector embedding calls."""
         with self.observation(
             "embedding", name, model=model, input_data=input_data, metadata=metadata
         ) as handle:
@@ -238,6 +264,7 @@ class TraceObservationHandle:
         input_data: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Generator["TraceObservationHandle"]:
+        """Open a `generation` child observation for LLM completion calls."""
         with self.observation(
             "generation",
             name,
@@ -250,6 +277,7 @@ class TraceObservationHandle:
 
 
 def _stringify_metadata(metadata: dict[str, Any] | None) -> dict[str, str] | None:
+    """Convert non-null metadata values to <=200-char strings for Langfuse propagation."""
     if not metadata:
         return None
     return {
@@ -260,7 +288,7 @@ def _stringify_metadata(metadata: dict[str, Any] | None) -> dict[str, str] | Non
 
 
 class TelemetryTracer:
-    """Non-blocking wrapper combining Langfuse v5 LLM tracing and optional OpenTelemetry."""
+    """Non-blocking wrapper combining Langfuse v5/v2 LLM tracing and optional OpenTelemetry."""
 
     def __init__(
         self,
@@ -268,6 +296,7 @@ class TelemetryTracer:
         otel_tracer: Any | None = None,
         enabled: bool | None = None,
     ) -> None:
+        """Initialize tracing clients from settings or injected test doubles."""
         settings = get_settings()
         self._langfuse = langfuse_client
         self._otel_tracer = otel_tracer
@@ -293,6 +322,7 @@ class TelemetryTracer:
 
     @staticmethod
     def _init_langfuse(settings: Any) -> Any:
+        """Instantiate the Langfuse client with PII/secret OTel span masking enabled."""
         from langfuse import Langfuse
 
         base_url = settings.LANGFUSE_BASE_URL or settings.LANGFUSE_HOST
@@ -307,6 +337,7 @@ class TelemetryTracer:
 
     @staticmethod
     def _init_otel(settings: Any) -> Any:
+        """Configure and return an OpenTelemetry OTLP HTTP tracer."""
         from opentelemetry import trace
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
         from opentelemetry.sdk.resources import Resource
@@ -321,6 +352,7 @@ class TelemetryTracer:
 
     @property
     def is_active(self) -> bool:
+        """Return True when either Langfuse or OpenTelemetry tracing is configured."""
         return self._langfuse is not None or self._otel_tracer is not None
 
     @contextmanager
@@ -334,6 +366,7 @@ class TelemetryTracer:
         metadata: dict[str, Any] | None = None,
         environment: str | None = None,
     ) -> Generator[None]:
+        """Propagate trace-level attributes across nested Langfuse v5 observations."""
         if self._langfuse is None or not hasattr(self._langfuse, "start_as_current_observation"):
             yield
             return
@@ -357,6 +390,26 @@ class TelemetryTracer:
             yield
 
     @contextmanager
+    def _open_otel_span(
+        self,
+        name: str,
+        metadata: dict[str, Any] | None,
+    ) -> Generator[Any | None]:
+        """Start and manage an optional OpenTelemetry root span."""
+        if self._otel_tracer is None:
+            yield None
+            return
+
+        otel_cm = _safe_call("otel.start_span", self._otel_tracer.start_as_current_span, name)
+        otel_span = _safe_call("otel.enter", otel_cm.__enter__) if otel_cm is not None else None
+        _set_otel_attributes(otel_span, metadata)
+        try:
+            yield otel_span
+        finally:
+            if otel_cm is not None:
+                _safe_call("otel.exit", otel_cm.__exit__, None, None, None)
+
+    @contextmanager
     def trace_request(
         self,
         name: str,
@@ -369,75 +422,59 @@ class TelemetryTracer:
         metadata: dict[str, Any] | None = None,
         input_data: Any = None,
     ) -> Generator[TraceObservationHandle]:
-        otel_cm = None
-        otel_span = None
-        if self._otel_tracer is not None:
-            otel_cm = _safe_call("otel.start_span", self._otel_tracer.start_as_current_span, name)
-            if otel_cm is not None:
-                otel_span = _safe_call("otel.enter", otel_cm.__enter__)
-            if metadata and otel_span is not None:
-                for key, val in metadata.items():
-                    if val is not None:
-                        _safe_call(
-                            "otel.set_attribute",
-                            otel_span.set_attribute,
-                            f"prooffolio.{key}",
-                            str(val)[:512],
-                        )
-
-        try:
-            if self._langfuse is not None:
-                if hasattr(self._langfuse, "start_as_current_observation"):
-                    cm = _safe_call(
-                        "langfuse.start_root",
-                        self._langfuse.start_as_current_observation,
-                        name=name,
-                        as_type=as_type,
-                        input=input_data,
-                        metadata=metadata,
-                    )
-                    if cm is not None:
-                        with cm as root_obs, self._propagate_context(
+        """Start a root trace for a pipeline request (chat, JD analysis, or ingestion)."""
+        with self._open_otel_span(name, metadata) as otel_span:
+            if self._langfuse is not None and hasattr(
+                self._langfuse, "start_as_current_observation"
+            ):
+                cm = _safe_call(
+                    "langfuse.start_root",
+                    self._langfuse.start_as_current_observation,
+                    name=name,
+                    as_type=as_type,
+                    input=input_data,
+                    metadata=metadata,
+                )
+                if cm is not None:
+                    with (
+                        cm as root_obs,
+                        self._propagate_context(
                             trace_name=name,
                             user_id=user_id,
                             session_id=session_id,
                             tags=tags,
                             metadata=metadata,
                             environment=environment,
-                        ):
-                            handle = TraceObservationHandle(self._langfuse, root_obs, otel_span)
-                            token = _ACTIVE_HANDLE.set(handle)
-                            try:
-                                yield handle
-                            finally:
-                                _ACTIVE_HANDLE.reset(token)
-                        return
-
-                if hasattr(self._langfuse, "trace"):
-                    root_obs = _safe_call(
-                        "langfuse.trace",
-                        self._langfuse.trace,
-                        name=name,
-                        user_id=user_id,
-                        session_id=session_id,
-                        tags=tags,
-                        input=input_data,
-                        metadata=metadata,
-                    )
-                    handle = TraceObservationHandle(self._langfuse, root_obs, otel_span)
-                    token = _ACTIVE_HANDLE.set(handle)
-                    try:
+                        ),
+                        _bind_active_handle(
+                            TraceObservationHandle(self._langfuse, root_obs, otel_span)
+                        ) as handle,
+                    ):
                         yield handle
-                    finally:
-                        _ACTIVE_HANDLE.reset(token)
-                        if root_obs is not None and hasattr(root_obs, "end"):
-                            _safe_call("langfuse.trace.end", root_obs.end)
                     return
 
+            if self._langfuse is not None and hasattr(self._langfuse, "trace"):
+                root_obs = _safe_call(
+                    "langfuse.trace",
+                    self._langfuse.trace,
+                    name=name,
+                    user_id=user_id,
+                    session_id=session_id,
+                    tags=tags,
+                    input=input_data,
+                    metadata=metadata,
+                )
+                try:
+                    with _bind_active_handle(
+                        TraceObservationHandle(self._langfuse, root_obs, otel_span)
+                    ) as handle:
+                        yield handle
+                finally:
+                    if root_obs is not None and hasattr(root_obs, "end"):
+                        _safe_call("langfuse.trace.end", root_obs.end)
+                return
+
             yield TraceObservationHandle(otel_span=otel_span)
-        finally:
-            if otel_cm is not None:
-                _safe_call("otel.exit", otel_cm.__exit__, None, None, None)
 
     @contextmanager
     def observe(
@@ -452,38 +489,33 @@ class TelemetryTracer:
     ) -> Generator[TraceObservationHandle]:
         """Create a child observation attached to the currently active trace if present."""
         active = _ACTIVE_HANDLE.get()
-        if active is not None:
-            with active.observation(
-                as_type,
-                name,
-                model=model,
-                model_parameters=model_parameters,
-                input_data=input_data,
-                metadata=metadata,
-            ) as handle:
-                yield handle
+        target = active
+        if target is None and (
+            self._langfuse is not None and hasattr(self._langfuse, "start_as_current_observation")
+        ):
+            target = TraceObservationHandle(self._langfuse, None, None)
+
+        if target is None:
+            yield TraceObservationHandle()
             return
 
-        if self._langfuse is not None and hasattr(self._langfuse, "start_as_current_observation"):
-            root = TraceObservationHandle(self._langfuse, None, None)
-            with root.observation(
-                as_type,
-                name,
-                model=model,
-                model_parameters=model_parameters,
-                input_data=input_data,
-                metadata=metadata,
-            ) as handle:
-                yield handle
-            return
-
-        yield TraceObservationHandle()
+        with target.observation(
+            as_type,
+            name,
+            model=model,
+            model_parameters=model_parameters,
+            input_data=input_data,
+            metadata=metadata,
+        ) as handle:
+            yield handle
 
     def flush(self) -> None:
+        """Flush buffered trace events to Langfuse if supported."""
         if self._langfuse is not None and hasattr(self._langfuse, "flush"):
             _safe_call("langfuse.flush", self._langfuse.flush)
 
     def shutdown(self) -> None:
+        """Flush pending telemetry and shut down the Langfuse client."""
         self.flush()
         if self._langfuse is not None and hasattr(self._langfuse, "shutdown"):
             _safe_call("langfuse.shutdown", self._langfuse.shutdown)
@@ -491,5 +523,5 @@ class TelemetryTracer:
 
 @lru_cache(maxsize=1)
 def get_tracer() -> TelemetryTracer:
-    """Return cached singleton TelemetryTracer."""
+    """Return the cached singleton TelemetryTracer."""
     return TelemetryTracer()

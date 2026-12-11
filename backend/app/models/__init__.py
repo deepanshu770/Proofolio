@@ -1,3 +1,5 @@
+"""SQLAlchemy ORM models exported for Alembic metadata discovery and service imports."""
+
 from app.models.analytics_event import AnalyticsEvent
 from app.models.candidate import Candidate
 from app.models.career_insight import CareerInsight

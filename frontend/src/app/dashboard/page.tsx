@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
-import { auth } from "@/auth";
 import { DashboardWorkspace } from "@/components/dashboard/DashboardWorkspace";
+import { getServerSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 };
 
 export default async function DashboardPage() {
-  const session = await auth();
+  const session = await getServerSession();
   if (!session?.backendJwt) {
     redirect("/api/auth/signin?callbackUrl=/dashboard");
   }

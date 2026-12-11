@@ -11,20 +11,12 @@ from sqlalchemy import delete
 from app.api.candidate import get_gemini_service
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal, engine
+from app.core.llm_telemetry import estimate_cost_usd
 from app.core.logging import (
     bind_request_context,
     clear_request_context,
     get_logger,
     setup_logging,
-)
-from app.core.metrics import (
-    LLM_ERRORS_TOTAL,
-    LLM_ESTIMATED_COST_USD_TOTAL,
-    LLM_TOKENS_TOTAL,
-    PROMPT_INJECTION_FLAGS_TOTAL,
-    RAG_CACHE_EVENTS_TOTAL,
-    RAG_REFUSALS_TOTAL,
-    estimate_cost_usd,
 )
 from app.core.redis_client import close_redis_client, get_redis_client
 from app.core.tracing import TelemetryTracer, mask_langfuse_otel_spans
@@ -159,64 +151,12 @@ async def test_request_id_propagation_and_generation(capsys) -> None:
     )
 
 
-async def test_metrics_endpoint_and_cardinality() -> None:
-    """/metrics must return valid Prometheus exposition without high-cardinality slug labels."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        await client.get("/api/public/u/alice")
-        await client.get("/api/public/u/bob")
-        metrics_resp = await client.get("/metrics")
-
-    assert metrics_resp.status_code == 200
-    assert "text/plain" in metrics_resp.headers.get("content-type", "")
-    body = metrics_resp.text
-    assert "prooffolio_http_requests_total" in body
-    assert "prooffolio_http_request_duration_seconds_bucket" in body
-    assert 'route="/api/public/u/{slug}"' in body
-    assert "alice" not in body
-    assert "bob" not in body
-
-
-async def test_metrics_bearer_token_guard() -> None:
-    """When METRICS_BEARER_TOKEN is configured, /metrics must enforce bearer auth."""
-    settings = get_settings()
-    previous_token = settings.METRICS_BEARER_TOKEN
-    settings.METRICS_BEARER_TOKEN = "obs-scrape-secret-999"
-
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            no_auth = await client.get("/metrics")
-            assert no_auth.status_code == 401
-
-            wrong_auth = await client.get(
-                "/metrics",
-                headers={"Authorization": "Bearer wrong-token"},
-            )
-            assert wrong_auth.status_code == 401
-
-            valid_auth = await client.get(
-                "/metrics",
-                headers={"Authorization": "Bearer obs-scrape-secret-999"},
-            )
-            assert valid_auth.status_code == 200
-            assert "prooffolio_http_requests_total" in valid_auth.text
-    finally:
-        settings.METRICS_BEARER_TOKEN = previous_token
-
-
-async def test_rag_cache_refusal_and_injection_metrics() -> None:
-    """RAG chat & sanitizer must increment cache miss/hit, refusal, and injection counters."""
+async def test_rag_cache_refusal_and_injection_telemetry() -> None:
+    """RAG chat & sanitizer must handle cache miss/hit, refusal, and prompt-injection flags."""
     candidate_id = uuid.uuid4()
     slug = f"obs-rag-{uuid.uuid4().hex[:8]}"
     redis = await get_redis_client()
     app.dependency_overrides[get_gemini_service] = lambda: _FakeObservabilityGemini()
-
-    miss_before = RAG_CACHE_EVENTS_TOTAL.labels(result="miss")._value.get()
-    hit_before = RAG_CACHE_EVENTS_TOTAL.labels(result="hit")._value.get()
-    refusal_before = RAG_REFUSALS_TOTAL.labels(reason="below_threshold")._value.get()
-    inj_before = PROMPT_INJECTION_FLAGS_TOTAL.labels(
-        source_type="resume",
-        severity="high",
-    )._value.get()
 
     try:
         cleaned, flags = sanitize_text(
@@ -225,11 +165,6 @@ async def test_rag_cache_refusal_and_injection_metrics() -> None:
         )
         assert "[REDACTED_DIRECTIVE]" in cleaned
         assert flags
-        inj_after = PROMPT_INJECTION_FLAGS_TOTAL.labels(
-            source_type="resume",
-            severity="high",
-        )._value.get()
-        assert inj_after == inj_before + 1.0
 
         async with AsyncSessionLocal() as db:
             db.add(
@@ -294,13 +229,6 @@ async def test_rag_cache_refusal_and_injection_metrics() -> None:
             assert r3.status_code == 200
             events3 = _parse_sse_events(r3.text)
             assert any(name == "done" and data.get("answered") is False for name, data in events3)
-
-        assert RAG_CACHE_EVENTS_TOTAL.labels(result="miss")._value.get() == miss_before + 2.0
-        assert RAG_CACHE_EVENTS_TOTAL.labels(result="hit")._value.get() == hit_before + 1.0
-        assert (
-            RAG_REFUSALS_TOTAL.labels(reason="below_threshold")._value.get()
-            == refusal_before + 1.0
-        )
     finally:
         app.dependency_overrides.pop(get_gemini_service, None)
         cache_keys = [k async for k in redis.scan_iter(match=f"rag:{candidate_id}:*")]
@@ -317,22 +245,28 @@ async def test_rag_cache_refusal_and_injection_metrics() -> None:
             await db.commit()
 
 
-async def test_gemini_usage_and_error_metrics() -> None:
-    """GeminiService must record input/output token counts, USD spend, and error categories."""
+async def test_gemini_usage_and_error_telemetry(monkeypatch) -> None:
+    """GeminiService must emit input/output tokens, USD cost, and error statuses to tracer."""
     settings = get_settings()
     model = settings.GEMINI_FAST_MODEL
-    in_before = LLM_TOKENS_TOTAL.labels(
-        model=model, operation="jd_extract", token_type="input"
-    )._value.get()
-    out_before = LLM_TOKENS_TOTAL.labels(
-        model=model, operation="jd_extract", token_type="output"
-    )._value.get()
-    cost_before = LLM_ESTIMATED_COST_USD_TOTAL.labels(
-        model=model, operation="jd_extract"
-    )._value.get()
-    err_before = LLM_ERRORS_TOTAL.labels(
-        model=model, operation="jd_extract", error_type="timeout"
-    )._value.get()
+    recorded_obs: list[dict] = []
+
+    class _FakeObs:
+        def __init__(self, entry: dict) -> None:
+            self._entry = entry
+
+        def update(self, **kwargs):
+            self._entry["updates"].append(kwargs)
+
+    class _FakeLangfuse:
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            entry = {**kwargs, "updates": []}
+            recorded_obs.append(entry)
+            yield _FakeObs(entry)
+
+    tracer = TelemetryTracer(langfuse_client=_FakeLangfuse(), enabled=True)
+    monkeypatch.setattr("app.services.gemini.get_tracer", lambda: tracer)
 
     async def _fake_generate_content(**kwargs):
         return py_types.SimpleNamespace(
@@ -340,7 +274,7 @@ async def test_gemini_usage_and_error_metrics() -> None:
                 {
                     "role_title": "Staff Backend Engineer",
                     "must_have_requirements": ["Python", "PostgreSQL"],
-                    "nice_to_have_requirements": ["Prometheus"],
+                    "nice_to_have_requirements": ["Redis"],
                 }
             ),
             usage_metadata=py_types.SimpleNamespace(
@@ -358,20 +292,11 @@ async def test_gemini_usage_and_error_metrics() -> None:
     extracted = await service.extract_jd_requirements("Looking for Python and PostgreSQL.")
     assert extracted.role_title == "Staff Backend Engineer"
 
-    in_after = LLM_TOKENS_TOTAL.labels(
-        model=model, operation="jd_extract", token_type="input"
-    )._value.get()
-    out_after = LLM_TOKENS_TOTAL.labels(
-        model=model, operation="jd_extract", token_type="output"
-    )._value.get()
-    cost_after = LLM_ESTIMATED_COST_USD_TOTAL.labels(
-        model=model, operation="jd_extract"
-    )._value.get()
-
-    assert in_after == in_before + 1000.0
-    assert out_after == out_before + 200.0
-    expected_delta = estimate_cost_usd(model, 1000, 200)
-    assert cost_after == pytest.approx(cost_before + expected_delta, rel=1e-6)
+    jd_entry = recorded_obs[-1]
+    assert jd_entry["updates"][-1]["usage_details"] == {"input": 1000, "output": 200}
+    assert jd_entry["updates"][-1]["cost_details"]["total"] == pytest.approx(
+        estimate_cost_usd(model, 1000, 200), rel=1e-6
+    )
 
     async def _timeout_generate_content(**kwargs):
         raise TimeoutError("Upstream timeout")
@@ -384,11 +309,8 @@ async def test_gemini_usage_and_error_metrics() -> None:
     failing_service = GeminiService(client=failing_client, settings=settings)
     with pytest.raises(TimeoutError):
         await failing_service.extract_jd_requirements("Looking for Go.")
-
-    err_after = LLM_ERRORS_TOTAL.labels(
-        model=model, operation="jd_extract", error_type="timeout"
-    )._value.get()
-    assert err_after == err_before + 1.0
+    assert recorded_obs[-1]["updates"][-1]["level"] == "ERROR"
+    assert "Upstream timeout" in recorded_obs[-1]["updates"][-1]["status_message"]
 
     async def _empty_generate_content(**kwargs):
         return py_types.SimpleNamespace(text="", usage_metadata=None)
@@ -398,19 +320,11 @@ async def test_gemini_usage_and_error_metrics() -> None:
             models=py_types.SimpleNamespace(generate_content=_empty_generate_content)
         )
     )
-    schema_before = LLM_ERRORS_TOTAL.labels(
-        model=settings.GEMINI_MAIN_MODEL, operation="extract_resume", error_type="schema_error"
-    )._value.get()
     schema_service = GeminiService(client=empty_client, settings=settings)
     with pytest.raises(GeminiServiceError):
         await schema_service.extract_resume_schema("Resume markdown text")
-
-    assert (
-        LLM_ERRORS_TOTAL.labels(
-            model=settings.GEMINI_MAIN_MODEL, operation="extract_resume", error_type="schema_error"
-        )._value.get()
-        == schema_before + 1.0
-    )
+    assert recorded_obs[-1]["updates"][-1]["level"] == "ERROR"
+    assert recorded_obs[-1]["updates"][-1]["model"] == settings.GEMINI_MAIN_MODEL
 
 
 def test_tracer_noop_and_mocked_langfuse() -> None:

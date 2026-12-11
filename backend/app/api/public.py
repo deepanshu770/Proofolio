@@ -1,3 +1,5 @@
+"""Zero-login public recruiter endpoints for portfolios, RAG chat, and JD Fit analysis."""
+
 from typing import Annotated
 
 import redis.asyncio as aioredis
@@ -7,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.candidate import get_gemini_service, get_s3_service
-from app.api.deps import get_redis_dependency, rate_limit
+from app.api.deps import SSE_RESPONSE_HEADERS, get_redis_dependency, rate_limit
 from app.core.database import get_db
 from app.core.s3_client import S3StorageService
 from app.models.analytics_event import AnalyticsEvent
@@ -26,6 +28,7 @@ jd_fit_rate_limit = rate_limit("public_jd_fit", limit=10, window_seconds=600)
 
 
 async def _get_published_candidate(db: AsyncSession, slug: str) -> Candidate:
+    """Fetch a published candidate by slug or raise HTTP 404."""
     stmt = select(Candidate).where(
         Candidate.slug == slug,
         Candidate.is_published.is_(True),
@@ -40,6 +43,7 @@ async def _get_published_candidate(db: AsyncSession, slug: str) -> Candidate:
 
 
 def _build_starter_prompts(candidate: Candidate) -> list[str]:
+    """Build up to 4 tailored recruiter starter questions from a candidate's profile."""
     profile = candidate.profile_json or {}
     prompts: list[str] = []
 
@@ -141,11 +145,7 @@ async def public_rag_chat(
     return StreamingResponse(
         event_stream,
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=SSE_RESPONSE_HEADERS,
     )
 
 

@@ -1,4 +1,6 @@
 
+"""Shared async Redis client lifecycle and health check helpers."""
+
 import redis.asyncio as aioredis
 
 from app.core.config import get_settings
@@ -7,7 +9,7 @@ _redis_client: aioredis.Redis | None = None
 
 
 def get_redis_client() -> aioredis.Redis:
-    """Return a shared async Redis client instance."""
+    """Return the lazily initialized shared async Redis client."""
     global _redis_client
     if _redis_client is None:
         settings = get_settings()
@@ -20,7 +22,7 @@ def get_redis_client() -> aioredis.Redis:
 
 
 async def close_redis_client() -> None:
-    """Close the shared async Redis client on application shutdown."""
+    """Close and reset the shared async Redis client during shutdown."""
     global _redis_client
     if _redis_client is not None:
         await _redis_client.aclose()
@@ -28,6 +30,6 @@ async def close_redis_client() -> None:
 
 
 async def check_redis_health() -> bool:
-    """Verify Redis connectivity via PING."""
+    """Verify Redis connectivity by issuing a PING command."""
     client = get_redis_client()
     return bool(await client.ping())

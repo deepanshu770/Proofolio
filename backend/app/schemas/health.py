@@ -1,3 +1,5 @@
+"""Pydantic schema for the `/health` dependency readiness response."""
+
 from pydantic import BaseModel
 
 

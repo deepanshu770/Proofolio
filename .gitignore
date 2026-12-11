@@ -35,3 +35,4 @@ npm-debug.log*
 graphify-out/
 backend/evals/.embed_cache.json
 .DS_Store
+/docs

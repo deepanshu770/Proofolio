@@ -1,3 +1,5 @@
+"""In-memory PDF validation, Markdown extraction, and PNG page rendering."""
+
 from dataclasses import dataclass
 
 import pymupdf

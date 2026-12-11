@@ -1,3 +1,5 @@
+"""Structured logging setup with request-context binding and secret redaction."""
+
 import logging
 import re
 import sys
@@ -42,16 +44,19 @@ _GOOGLE_API_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z\-_]{35,}\b")
 
 
 class _DynamicStdoutStream:
-    """Stream proxy forwarding writes to current sys.stdout (supports pytest capsys)."""
+    """Stream proxy forwarding writes to current `sys.stdout` (supports pytest capsys)."""
 
     def write(self, data: str) -> int:
+        """Write string output to the active `sys.stdout` stream."""
         return sys.stdout.write(data)
 
     def flush(self) -> None:
+        """Flush the active `sys.stdout` stream."""
         sys.stdout.flush()
 
 
 def _is_sensitive_key(key: str) -> bool:
+    """Return True if a structured log field key holds a credential or secret."""
     normalized = key.strip().lower()
     if normalized in _SAFE_TOKEN_METRIC_KEYS:
         return False
@@ -61,6 +66,7 @@ def _is_sensitive_key(key: str) -> bool:
 
 
 def _scrub_string(value: str) -> str:
+    """Redact Bearer tokens, GitHub tokens, and Google API keys embedded in strings."""
     value = _BEARER_RE.sub("Bearer [REDACTED]", value)
     value = _GITHUB_TOKEN_RE.sub("[REDACTED]", value)
     value = _GOOGLE_API_KEY_RE.sub("[REDACTED]", value)
@@ -68,6 +74,7 @@ def _scrub_string(value: str) -> str:
 
 
 def _redact_value(value: Any, key: str | None = None) -> Any:
+    """Recursively redact sensitive keys and secret patterns in log event values."""
     if key is not None and _is_sensitive_key(key):
         return "[REDACTED]"
     if isinstance(value, dict):
