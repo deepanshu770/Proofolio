@@ -1,21 +1,21 @@
 """3-step Agentic JD Fit & Gap Matrix analyzer grounded in retrieved chunk citations."""
 
 import asyncio
-import hashlib
 import time
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any, Literal
 from uuid import UUID
 
 import redis.asyncio as aioredis
-from pydantic import ValidationError
-from redis.exceptions import RedisError
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.core.redis_client import get_redis_client
 from app.core.tracing import TelemetryTracer, get_tracer
-from app.models.analytics_event import AnalyticsEvent
+from app.domain.models import RetrievedChunk
+from app.domain.ports import JDSynthesizerPort
 from app.schemas.jd import (
     CitationRef,
     InterviewQuestion,
@@ -24,8 +24,10 @@ from app.schemas.jd import (
     MissingGap,
     RequirementEvidence,
 )
+from app.services.analytics_logger import AnalyticsRecorder
+from app.services.cache import RedisJsonCache, build_versioned_cache_key
 from app.services.gemini import GeminiService
-from app.services.retrieval import RetrievedChunk, hybrid_retrieve
+from app.services.retrieval import hybrid_retrieve
 
 logger = get_logger(__name__)
 
@@ -43,6 +45,8 @@ JD_SYNTHESIS_SYSTEM_PROMPT = (
     "5. Return 3-4 grounded interview_questions and a concise markdown_export summary."
 )
 
+SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
 
 def _clamp_words(text: str, max_words: int) -> str:
     """Truncate text to at most `max_words`, ending cleanly with a period."""
@@ -54,28 +58,7 @@ def _clamp_words(text: str, max_words: int) -> str:
 
 def _build_jd_cache_key(candidate_id: UUID, index_version: int, job_description: str) -> str:
     """Build a versioned Redis cache key for a candidate and normalized job description."""
-    normalized = " ".join(job_description.strip().lower().split())
-    jd_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
-    return f"jdfit:{candidate_id}:v{index_version}:{jd_hash}"
-
-
-async def _retrieve_for_requirement(
-    candidate_id: UUID,
-    requirement: str,
-    gemini: GeminiService,
-) -> tuple[str, list[RetrievedChunk]]:
-    """Run hybrid retrieval in a dedicated async session for safe `asyncio.gather` concurrency."""
-    async with AsyncSessionLocal() as session:
-        chunks = await hybrid_retrieve(
-            session=session,
-            candidate_id=candidate_id,
-            query=requirement,
-            scope="all",
-            top_k=3,
-            gemini_service=gemini,
-            allow_holistic_expansion=False,
-        )
-    return requirement, chunks
+    return build_versioned_cache_key("jdfit", candidate_id, index_version, job_description)
 
 
 def _validate_citations(
@@ -249,144 +232,172 @@ def _ground_jd_fit_response(
     return final_fit
 
 
-async def _record_jd_analytics(
-    candidate_id: UUID,
-    role_title: str,
-    latency_ms: int,
-    *,
-    cache_hit: bool,
-) -> None:
-    """Persist a `jd_analysis` telemetry row into `analytics_events`."""
-    try:
-        async with AsyncSessionLocal() as session:
-            session.add(
-                AnalyticsEvent(
-                    candidate_id=candidate_id,
-                    event_type="jd_analysis",
-                    query_text=role_title[:500],
-                    was_answered=True,
-                    latency_ms=latency_ms,
-                    cache_hit=cache_hit,
-                )
+class JDFitAnalyzerService:
+    """Orchestrates the 3-step Agentic JD Fit & Gap Matrix analysis pipeline."""
+
+    def __init__(
+        self,
+        *,
+        synthesizer: JDSynthesizerPort,
+        cache: RedisJsonCache,
+        analytics: AnalyticsRecorder,
+        tracer: TelemetryTracer,
+        session_factory: SessionFactory | None = None,
+    ) -> None:
+        """Bind LLM synthesis, Redis caching, analytics persistence, and telemetry tracer."""
+        self._synthesizer = synthesizer
+        self._cache = cache
+        self._analytics = analytics
+        self._tracer = tracer
+        self._session_factory = session_factory or AsyncSessionLocal
+
+    async def _retrieve_for_requirement(
+        self,
+        candidate_id: UUID,
+        requirement: str,
+    ) -> tuple[str, list[RetrievedChunk]]:
+        """Run hybrid retrieval in a dedicated async session for safe `asyncio.gather` concurrency."""
+        async with self._session_factory() as session:
+            chunks = await hybrid_retrieve(
+                session=session,
+                candidate_id=candidate_id,
+                query=requirement,
+                scope="all",
+                top_k=3,
+                gemini_service=self._synthesizer,  # type: ignore[arg-type]
+                allow_holistic_expansion=False,
             )
-            await session.commit()
-    except SQLAlchemyError as exc:
-        logger.warning(
-            "jd_analytics_write_failed",
-            candidate_id=str(candidate_id),
-            error=str(exc),
+        return requirement, chunks
+
+    async def _finalize(
+        self,
+        *,
+        trace: Any,
+        candidate_id: UUID,
+        fit: JDFitResponse,
+        start: float,
+        cache_hit: bool,
+    ) -> JDFitResponse:
+        """Record JD Fit analytics and trace summary for both cached and computed results."""
+        latency_ms = max(1, int((time.perf_counter() - start) * 1000))
+        await self._analytics.record(
+            candidate_id=candidate_id,
+            event_type="jd_analysis",
+            query_text=fit.role_title[:500],
+            was_answered=True,
+            latency_ms=latency_ms,
+            cache_hit=cache_hit,
         )
 
+        output: dict[str, Any] = {
+            "role_title": fit.role_title,
+            "strong_count": len(fit.strong_evidence),
+            "partial_count": len(fit.partial_evidence),
+            "missing_count": len(fit.missing_gaps),
+        }
+        if not cache_hit:
+            output["overall_summary"] = fit.overall_summary
 
-async def _finalize_jd_analysis(
-    *,
-    trace: Any,
-    candidate_id: UUID,
-    fit: JDFitResponse,
-    start: float,
-    cache_hit: bool,
-) -> JDFitResponse:
-    """Record JD Fit analytics and trace summary for both cached and computed results."""
-    latency_ms = max(1, int((time.perf_counter() - start) * 1000))
-    await _record_jd_analytics(candidate_id, fit.role_title, latency_ms, cache_hit=cache_hit)
+        trace.update(output=output, metadata={"cache_hit": cache_hit, "latency_ms": latency_ms})
+        return fit
 
-    output: dict[str, Any] = {
-        "role_title": fit.role_title,
-        "strong_count": len(fit.strong_evidence),
-        "partial_count": len(fit.partial_evidence),
-        "missing_count": len(fit.missing_gaps),
-    }
-    if not cache_hit:
-        output["overall_summary"] = fit.overall_summary
+    async def analyze(
+        self,
+        *,
+        candidate_id: UUID,
+        job_description: str,
+        index_version: int = 1,
+    ) -> JDFitResponse:
+        """Run 3-step Agentic JD Fit & Gap Matrix analysis with parallel retrieval."""
+        start = time.perf_counter()
+        cache_key = _build_jd_cache_key(candidate_id, index_version, job_description)
 
-    trace.update(output=output, metadata={"cache_hit": cache_hit, "latency_ms": latency_ms})
-    return fit
+        with self._tracer.trace_request(
+            "analyze-jd-fit",
+            as_type="chain",
+            user_id=str(candidate_id),
+            tags=["feature:jd-fit"],
+            input_data={"job_description": job_description[:2000]},
+            metadata={"candidate_id": str(candidate_id), "index_version": index_version},
+        ) as trace:
+            cached_fit = await self._cache.get_model(cache_key, JDFitResponse)
+            if cached_fit is not None:
+                return await self._finalize(
+                    trace=trace,
+                    candidate_id=candidate_id,
+                    fit=cached_fit,
+                    start=start,
+                    cache_hit=True,
+                )
+
+            # Step 1: Extract structured requirements with GEMINI_FAST_MODEL
+            extracted = await self._synthesizer.extract_jd_requirements(job_description)
+            all_requirements = list(
+                dict.fromkeys(
+                    r.strip()
+                    for r in (
+                        extracted.must_have_requirements[:6]
+                        + extracted.nice_to_have_requirements[:3]
+                    )
+                    if r.strip()
+                )
+            )
+
+            # Step 2: Parallel multi-query hybrid retrieval (k=3 per requirement, holistic=False)
+            with trace.chain(
+                "retrieve-jd-evidence",
+                input_data={"requirements": all_requirements},
+            ) as ret_span:
+                retrieval_pairs = list(
+                    await asyncio.gather(
+                        *(
+                            self._retrieve_for_requirement(candidate_id, req)
+                            for req in all_requirements
+                        )
+                    )
+                )
+                ret_span.update(
+                    output={
+                        "requirements_count": len(all_requirements),
+                        "total_chunks_matched": sum(len(chunks) for _, chunks in retrieval_pairs),
+                    }
+                )
+
+            # Step 3: Synthesize grounded JDFitResponse via GEMINI_MAIN_MODEL
+            evidence_prompt, chunk_lookup = _build_evidence_prompt(extracted, retrieval_pairs)
+            raw_fit = await self._synthesizer.synthesize_jd_fit(
+                JD_SYNTHESIS_SYSTEM_PROMPT,
+                evidence_prompt,
+            )
+            final_fit = _ground_jd_fit_response(raw_fit, extracted, chunk_lookup)
+
+            await self._cache.set_model(cache_key, final_fit, JD_CACHE_TTL_SECONDS)
+            return await self._finalize(
+                trace=trace,
+                candidate_id=candidate_id,
+                fit=final_fit,
+                start=start,
+                cache_hit=False,
+            )
 
 
 async def analyze_job_description(
     candidate_id: UUID,
     job_description: str,
-    gemini_service: GeminiService | None = None,
+    gemini_service: JDSynthesizerPort | None = None,
     index_version: int = 1,
     redis_client: aioredis.Redis | None = None,
     tracer: TelemetryTracer | None = None,
 ) -> JDFitResponse:
     """Run 3-step Agentic JD Fit & Gap Matrix analysis with parallel retrieval."""
-    start = time.perf_counter()
-    gemini = gemini_service or GeminiService()
-    redis = redis_client or get_redis_client()
-    active_tracer = tracer or get_tracer()
-    cache_key = _build_jd_cache_key(candidate_id, index_version, job_description)
-
-    with active_tracer.trace_request(
-        "analyze-jd-fit",
-        as_type="chain",
-        user_id=str(candidate_id),
-        tags=["feature:jd-fit"],
-        input_data={"job_description": job_description[:2000]},
-        metadata={"candidate_id": str(candidate_id), "index_version": index_version},
-    ) as trace:
-        cached_fit: JDFitResponse | None = None
-        try:
-            cached_raw = await redis.get(cache_key)
-            if cached_raw:
-                cached_fit = JDFitResponse.model_validate_json(cached_raw)
-        except (RedisError, ValidationError, ValueError) as exc:
-            logger.warning("jd_cache_read_failed", candidate_id=str(candidate_id), error=str(exc))
-            cached_fit = None
-
-        if cached_fit is not None:
-            return await _finalize_jd_analysis(
-                trace=trace,
-                candidate_id=candidate_id,
-                fit=cached_fit,
-                start=start,
-                cache_hit=True,
-            )
-
-        # Step 1: Extract structured requirements with GEMINI_FAST_MODEL
-        extracted = await gemini.extract_jd_requirements(job_description)
-        all_requirements = list(
-            dict.fromkeys(
-                r.strip()
-                for r in (
-                    extracted.must_have_requirements[:6] + extracted.nice_to_have_requirements[:3]
-                )
-                if r.strip()
-            )
-        )
-
-        # Step 2: Parallel multi-query hybrid retrieval (k=3 per requirement, holistic=False)
-        with trace.chain(
-            "retrieve-jd-evidence",
-            input_data={"requirements": all_requirements},
-        ) as ret_span:
-            retrieval_pairs = list(
-                await asyncio.gather(
-                    *(_retrieve_for_requirement(candidate_id, req, gemini) for req in all_requirements)
-                )
-            )
-            ret_span.update(
-                output={
-                    "requirements_count": len(all_requirements),
-                    "total_chunks_matched": sum(len(chunks) for _, chunks in retrieval_pairs),
-                }
-            )
-
-        # Step 3: Synthesize grounded JDFitResponse via GEMINI_MAIN_MODEL
-        evidence_prompt, chunk_lookup = _build_evidence_prompt(extracted, retrieval_pairs)
-        raw_fit = await gemini.synthesize_jd_fit(JD_SYNTHESIS_SYSTEM_PROMPT, evidence_prompt)
-        final_fit = _ground_jd_fit_response(raw_fit, extracted, chunk_lookup)
-
-        try:
-            await redis.set(cache_key, final_fit.model_dump_json(), ex=JD_CACHE_TTL_SECONDS)
-        except RedisError as exc:
-            logger.warning("jd_cache_write_failed", candidate_id=str(candidate_id), error=str(exc))
-
-        return await _finalize_jd_analysis(
-            trace=trace,
-            candidate_id=candidate_id,
-            fit=final_fit,
-            start=start,
-            cache_hit=False,
-        )
+    service = JDFitAnalyzerService(
+        synthesizer=gemini_service or GeminiService(),
+        cache=RedisJsonCache(redis_client or get_redis_client()),
+        analytics=AnalyticsRecorder(),
+        tracer=tracer or get_tracer(),
+    )
+    return await service.analyze(
+        candidate_id=candidate_id,
+        job_description=job_description,
+        index_version=index_version,
+    )

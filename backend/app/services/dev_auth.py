@@ -3,12 +3,12 @@
 import secrets
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.models.candidate import Candidate
+from app.repositories.candidate_repo import CandidateRepository
 from app.schemas.portfolio import (
     CandidatePortfolioSchema,
     EducationItem,
@@ -128,18 +128,12 @@ def build_dev_mock_profile() -> dict[str, Any]:
 
 async def upsert_dev_mock_candidate(db: AsyncSession) -> Candidate:
     """Idempotently fetch or create the local-dev mock candidate."""
-    result = await db.execute(select(Candidate).where(Candidate.github_id == DEV_MOCK_GITHUB_ID))
-    candidate = result.scalar_one_or_none()
+    repo = CandidateRepository(db)
+    candidate = await repo.get_by_github_id(DEV_MOCK_GITHUB_ID)
 
     if candidate is None:
-        slug_conflict = await db.execute(
-            select(Candidate.id).where(Candidate.slug == DEV_MOCK_SLUG)
-        )
-        slug = (
-            DEV_MOCK_SLUG
-            if slug_conflict.scalar_one_or_none() is None
-            else f"{DEV_MOCK_SLUG}-{secrets.token_hex(2)}"
-        )
+        slug_taken = await repo.is_slug_taken(DEV_MOCK_SLUG)
+        slug = DEV_MOCK_SLUG if not slug_taken else f"{DEV_MOCK_SLUG}-{secrets.token_hex(2)}"
         candidate = Candidate(
             github_id=DEV_MOCK_GITHUB_ID,
             github_username=DEV_MOCK_GITHUB_USERNAME,
@@ -155,10 +149,7 @@ async def upsert_dev_mock_candidate(db: AsyncSession) -> Candidate:
             return candidate
         except IntegrityError:
             await db.rollback()
-            retry = await db.execute(
-                select(Candidate).where(Candidate.github_id == DEV_MOCK_GITHUB_ID)
-            )
-            existing = retry.scalar_one_or_none()
+            existing = await repo.get_by_github_id(DEV_MOCK_GITHUB_ID)
             if existing is None:
                 raise
             candidate = existing

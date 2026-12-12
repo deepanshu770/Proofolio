@@ -1,4 +1,4 @@
-"""Shared FastAPI authentication, Redis, SSE headers, and rate-limiter dependencies."""
+"""Shared FastAPI dependencies for auth, infrastructure adapters, services, and rate limits."""
 
 import time
 import uuid
@@ -16,8 +16,15 @@ from app.core.database import get_db
 from app.core.exceptions import AuthenticationError, RateLimitError
 from app.core.logging import bind_request_context, get_logger
 from app.core.redis_client import get_redis_client
+from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, verify_access_jwt, verify_internal_secret
+from app.services.auth_service import AuthService
+from app.services.candidate_service import CandidateService
 from app.services.dev_auth import is_dev_auth_bypass_enabled, upsert_dev_mock_candidate
+from app.services.document_service import DocumentService
+from app.services.gemini import GeminiService
+from app.services.github_sync import GitHubSyncService
+from app.services.public_portfolio_service import PublicPortfolioService
 
 logger = get_logger(__name__)
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -35,6 +42,49 @@ class AuthenticatedCandidate:
 
     candidate_id: uuid.UUID
     slug: str
+
+
+def get_s3_service() -> S3StorageService:
+    """Dependency factory for `S3StorageService`."""
+    return S3StorageService()
+
+
+def get_gemini_service() -> GeminiService:
+    """Dependency factory for `GeminiService`."""
+    return GeminiService()
+
+
+def get_github_service() -> GitHubSyncService:
+    """Dependency factory for `GitHubSyncService`."""
+    return GitHubSyncService()
+
+
+def get_auth_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AuthService:
+    """Dependency factory for `AuthService`."""
+    return AuthService(db)
+
+
+def get_candidate_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> CandidateService:
+    """Dependency factory for `CandidateService`."""
+    return CandidateService(db)
+
+
+def get_document_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> DocumentService:
+    """Dependency factory for `DocumentService`."""
+    return DocumentService(db)
+
+
+def get_public_portfolio_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> PublicPortfolioService:
+    """Dependency factory for `PublicPortfolioService`."""
+    return PublicPortfolioService(db)
 
 
 async def require_internal_secret(

@@ -5,13 +5,13 @@ import base64
 import binascii
 import json
 import re
-from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from app.core.exceptions import ExternalServiceError
 from app.core.logging import get_logger
+from app.domain.models import GitHubMarkdownFile, GitHubRepoBundle
 from app.schemas.candidate import GitHubRepoItem
 
 logger = get_logger(__name__)
@@ -27,26 +27,6 @@ class GitHubSyncError(ExternalServiceError, RuntimeError):
 
     default_status_code = 502
     default_error_code = "github_sync_error"
-
-
-@dataclass(frozen=True)
-class GitHubMarkdownFile:
-    """Single Markdown file retrieved from a GitHub repository."""
-
-    path: str
-    source_url: str
-    content: str
-
-
-@dataclass(frozen=True)
-class GitHubRepoBundle:
-    """Latest commit SHA and Markdown files for a GitHub repository."""
-
-    repo: str
-    commit_sha: str
-    default_branch: str
-    html_url: str
-    files: list[GitHubMarkdownFile]
 
 
 def validate_repo_full_name(repo: str) -> str:

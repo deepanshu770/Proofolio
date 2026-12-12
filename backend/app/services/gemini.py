@@ -88,6 +88,11 @@ class GeminiService:
         self._embed_semaphore = asyncio.Semaphore(max_embed_concurrency)
         self.last_stream_usage: dict[str, Any] = {}
 
+    @property
+    def is_configured(self) -> bool:
+        """Return True when either a Gemini API key or an injected client double is present."""
+        return bool(self._settings.GEMINI_API_KEY or self._client is not None)
+
     def _get_client(self) -> Any:
         """Lazily create and cache the configured `genai.Client`."""
         if self._client is None:

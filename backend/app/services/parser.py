@@ -1,12 +1,11 @@
 """In-memory PDF validation, Markdown extraction, and PNG page rendering."""
 
-from dataclasses import dataclass
-
 import pymupdf
 import pymupdf4llm
 
 from app.core.exceptions import BadRequestError
 from app.core.logging import get_logger
+from app.domain.models import ParsedPage
 
 logger = get_logger(__name__)
 
@@ -26,15 +25,6 @@ class PDFValidationError(BadRequestError, ValueError):
 
     default_status_code = 400
     default_error_code = "pdf_validation_error"
-
-
-@dataclass(frozen=True)
-class ParsedPage:
-    """Single parsed PDF page preserving 1-based page number, Markdown, and raw audit text."""
-
-    page_number: int
-    text: str
-    raw_text: str = ""
 
 
 def _clean_pdf_text(value: str) -> str:

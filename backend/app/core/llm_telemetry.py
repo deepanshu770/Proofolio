@@ -9,6 +9,22 @@ from app.core.config import get_settings
 from app.core.tracing import TelemetryTracer, TraceObservationHandle, get_tracer
 
 
+def _build_pricing_table() -> dict[str, tuple[float, float]]:
+    """Build a model-name -> `(input_cost_per_1m, output_cost_per_1m)` lookup table."""
+    settings = get_settings()
+    return {
+        settings.GEMINI_EMBEDDING_MODEL: (settings.GEMINI_EMBEDDING_COST_PER_1M, 0.0),
+        settings.GEMINI_FAST_MODEL: (
+            settings.GEMINI_FAST_INPUT_COST_PER_1M,
+            settings.GEMINI_FAST_OUTPUT_COST_PER_1M,
+        ),
+        settings.GEMINI_MAIN_MODEL: (
+            settings.GEMINI_MAIN_INPUT_COST_PER_1M,
+            settings.GEMINI_MAIN_OUTPUT_COST_PER_1M,
+        ),
+    }
+
+
 def estimate_cost_breakdown_usd(
     model: str,
     input_tokens: int,
@@ -16,15 +32,12 @@ def estimate_cost_breakdown_usd(
 ) -> dict[str, float]:
     """Estimate input, output, and total USD cost from configured per-1M token rates."""
     settings = get_settings()
-    if model == settings.GEMINI_EMBEDDING_MODEL:
-        in_rate = settings.GEMINI_EMBEDDING_COST_PER_1M
-        out_rate = 0.0
-    elif model == settings.GEMINI_FAST_MODEL:
-        in_rate = settings.GEMINI_FAST_INPUT_COST_PER_1M
-        out_rate = settings.GEMINI_FAST_OUTPUT_COST_PER_1M
-    else:
-        in_rate = settings.GEMINI_MAIN_INPUT_COST_PER_1M
-        out_rate = settings.GEMINI_MAIN_OUTPUT_COST_PER_1M
+    pricing_table = _build_pricing_table()
+    default_rates = (
+        settings.GEMINI_MAIN_INPUT_COST_PER_1M,
+        settings.GEMINI_MAIN_OUTPUT_COST_PER_1M,
+    )
+    in_rate, out_rate = pricing_table.get(model, default_rates)
 
     in_cost = (max(0, input_tokens) / 1_000_000.0) * in_rate
     out_cost = (max(0, output_tokens) / 1_000_000.0) * out_rate

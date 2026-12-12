@@ -65,12 +65,16 @@ def _is_sensitive_key(key: str) -> bool:
     return normalized.endswith(_SENSITIVE_KEY_SUFFIXES)
 
 
-def _scrub_string(value: str) -> str:
+def scrub_secrets(value: str) -> str:
     """Redact Bearer tokens, GitHub tokens, and Google API keys embedded in strings."""
     value = _BEARER_RE.sub("Bearer [REDACTED]", value)
     value = _GITHUB_TOKEN_RE.sub("[REDACTED]", value)
     value = _GOOGLE_API_KEY_RE.sub("[REDACTED]", value)
     return value
+
+
+# Retained as an alias for any internal callers expecting the legacy name.
+_scrub_string = scrub_secrets
 
 
 def _redact_value(value: Any, key: str | None = None) -> Any:
@@ -84,7 +88,7 @@ def _redact_value(value: Any, key: str | None = None) -> Any:
     if isinstance(value, tuple):
         return tuple(_redact_value(item) for item in value)
     if isinstance(value, str):
-        return _scrub_string(value)
+        return scrub_secrets(value)
     return value
 
 
