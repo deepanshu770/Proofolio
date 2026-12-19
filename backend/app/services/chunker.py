@@ -33,11 +33,6 @@ def _current_utc() -> datetime:
     return datetime.now(UTC)
 
 
-def _parse_period_months(period: str) -> int | None:
-    """Compute inclusive month duration for an experience `period` string."""
-    return parse_period_months(period, now_provider=_current_utc)
-
-
 _DEFAULT_RESUME_STRATEGY = ResumeChunkingStrategy(now_provider=_current_utc)
 _DEFAULT_CAREER_INSIGHT_STRATEGY = CareerInsightChunkingStrategy()
 _DEFAULT_GITHUB_MARKDOWN_STRATEGY = GitHubMarkdownChunkingStrategy()

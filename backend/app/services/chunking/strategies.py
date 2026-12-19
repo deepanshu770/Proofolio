@@ -8,7 +8,12 @@ from typing import Any
 from app.domain.models import ChunkPayload, ParsedPage
 from app.schemas.portfolio import CandidatePortfolioSchema, ExperienceItem, ProjectItem
 from app.services.chunking.base import ChunkingStrategy, estimate_tokens
-from app.services.chunking.text_utils import split_markdown_sections, window_blocks
+from app.services.chunking.text_utils import (
+    collect_overlap_blocks,
+    split_atomic_blocks,
+    split_markdown_sections,
+    window_blocks,
+)
 from app.services.chunking.timeline import format_experience_timeline
 
 _DEFAULT_GITHUB_MAX_TOKENS = 600
@@ -19,7 +24,26 @@ _DEFAULT_PDF_OVERLAP_TOKENS = 80
 _MIN_FALLBACK_WORD_LENGTH = 3
 _FALLBACK_UNSEEN_WORD_RATIO = 0.45
 _REDACTED_DIRECTIVE_MARKER = "[REDACTED_DIRECTIVE]"
-_WORD_PATTERN = re.compile(r"\w+")
+_WORD_PATTERN = re.compile(r"[A-Za-z0-9+#.]+")
+
+
+def _normalized_coverage_tokens(text: str) -> list[str]:
+    """Normalize content words while retaining short uppercase and technical tokens."""
+    tokens: list[str] = []
+    for token in _WORD_PATTERN.findall(text):
+        normalized = token.lower()
+        if len(token) >= _MIN_FALLBACK_WORD_LENGTH:
+            tokens.append(normalized)
+        elif token.isupper() or normalized in {"go", "r", "c", "c++", "3.9"}:
+            # Short uppercase/technical tokens are meaningful in resumes.
+            tokens.append(normalized)
+    return tokens
+
+
+def _bigram_set(text: str) -> set[str]:
+    """Build two-word phrases from normalized line text for similarity checks."""
+    tokens = _normalized_coverage_tokens(text)
+    return {f"{left} {right}" for left, right in zip(tokens, tokens[1:])}
 
 
 def _extract_uncovered_page_lines(
@@ -27,25 +51,47 @@ def _extract_uncovered_page_lines(
     covered_words: set[str],
     min_unseen_ratio: float,
 ) -> list[str]:
-    """Identify raw resume lines containing sufficient unseen vocabulary not in entity chunks."""
+    """Identify lines with substantial text not represented by existing chunk phrases."""
     uncovered_lines: list[str] = []
+
+    # The caller may provide individual words or normalized full chunk text.
+    # Build a phrase set from both representations for backward compatibility.
+    covered_bigrams: set[str] = set()
+    covered_lines: set[str] = set()
+    for covered_entry in covered_words:
+        normalized_entry = covered_entry.strip().lower()
+        if normalized_entry:
+            covered_lines.add(normalized_entry)
+        covered_bigrams.update(_bigram_set(covered_entry))
+
     for line in page_text.splitlines():
         stripped_line = line.strip()
         if not stripped_line or stripped_line == _REDACTED_DIRECTIVE_MARKER:
             continue
 
-        # Ignore 1-2 character tokens (bullets, prepositions) so coverage focuses on content words.
-        line_words = [
-            word.lower()
-            for word in _WORD_PATTERN.findall(stripped_line)
-            if len(word) >= _MIN_FALLBACK_WORD_LENGTH
-        ]
-        if not line_words:
+        line_tokens = _normalized_coverage_tokens(stripped_line)
+        if not line_tokens:
             continue
 
-        unseen_words = [word for word in line_words if word not in covered_words]
-        if len(unseen_words) / len(line_words) >= min_unseen_ratio:
-            uncovered_lines.append(stripped_line)
+        line_bigrams = _bigram_set(stripped_line)
+        if len(line_tokens) == 1:
+            covered = line_tokens[0] in covered_lines
+        else:
+            matched_bigrams = len(line_bigrams & covered_bigrams)
+            matching_ratio = matched_bigrams / max(1, len(line_bigrams))
+            # Line-level similarity handles short phrases and repeated resume text.
+            normalized_line = " ".join(line_tokens)
+            line_is_covered = any(
+                normalized_line in covered_line or covered_line in normalized_line
+                for covered_line in covered_lines
+                if len(covered_line) >= 8
+            )
+            covered = line_is_covered or matching_ratio >= 0.5
+
+        if not covered:
+            unseen_ratio = sum(token not in covered_lines for token in line_tokens) / len(line_tokens)
+            if unseen_ratio >= min_unseen_ratio:
+                uncovered_lines.append(stripped_line)
 
     return uncovered_lines
 
@@ -60,9 +106,20 @@ class ResumeChunkingStrategy(ChunkingStrategy):
         fallback_overlap_tokens: int = _DEFAULT_PDF_OVERLAP_TOKENS,
         min_unseen_word_ratio: float = _FALLBACK_UNSEEN_WORD_RATIO,
         now_provider: Callable[[], datetime] | None = None,
+        entity_max_tokens: int = 600,
+        entity_overlap_tokens: int = 80,
+        max_tokens: int | None = None,
+        overlap_tokens: int | None = None,
     ) -> None:
+        # Optional generic limits make the strategy convenient in tests and callers.
+        if max_tokens is not None:
+            entity_max_tokens = max_tokens
+        if overlap_tokens is not None:
+            entity_overlap_tokens = overlap_tokens
         self.fallback_max_tokens = fallback_max_tokens
         self.fallback_overlap_tokens = fallback_overlap_tokens
+        self.entity_max_tokens = entity_max_tokens
+        self.entity_overlap_tokens = entity_overlap_tokens
         self.min_unseen_word_ratio = min_unseen_word_ratio
         self._now_provider = now_provider
 
@@ -241,9 +298,10 @@ class ResumeChunkingStrategy(ChunkingStrategy):
     ) -> list[ChunkPayload]:
         """Capture resume page lines not already covered by structured entity chunks."""
         covered_words = {
-            word.lower()
+            covered_line
             for chunk in existing_chunks
-            for word in _WORD_PATTERN.findall(chunk.content)
+            for covered_line in chunk.content.splitlines()
+            if covered_line.strip()
         }
         fallback_chunks: list[ChunkPayload] = []
 
@@ -274,6 +332,29 @@ class ResumeChunkingStrategy(ChunkingStrategy):
                 )
 
         return fallback_chunks
+
+    def _window_resume_payload(
+        self,
+        payload: ChunkPayload,
+    ) -> list[ChunkPayload]:
+        """Split an oversized resume entity while preserving its metadata and section label."""
+        if estimate_tokens(payload.content) <= self.entity_max_tokens:
+            return [payload]
+
+        return [
+            self._build_payload(
+                source_type=payload.source_type,
+                section_label=payload.section_label,
+                page_number=payload.page_number,
+                content=part,
+                metadata=dict(payload.metadata_json),
+            )
+            for part in window_blocks(
+                payload.content,
+                max_tokens=self.entity_max_tokens,
+                overlap_tokens=self.entity_overlap_tokens,
+            )
+        ]
 
 
 class CareerInsightChunkingStrategy(ChunkingStrategy):

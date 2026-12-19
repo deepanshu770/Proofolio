@@ -12,11 +12,15 @@ MAX_SECTION_LABEL_LENGTH = 255
 
 
 def estimate_tokens(text: str) -> int:
-    """Estimate token count from whitespace-delimited words using a 1.3x multiplier."""
-    words = text.split()
-    if not words:
+    """Estimate tokens conservatively using both word and character density."""
+    if not text or not text.strip():
         return 0
-    return max(1, math.ceil(len(words) * TOKENS_PER_WORD))
+
+    # The word formula handles normal prose, while characters-per-token catches
+    # dense code/URLs that contain few whitespace-delimited words.
+    word_estimate = math.ceil(len(text.split()) * TOKENS_PER_WORD)
+    character_estimate = math.ceil(len(text) / 3.5)
+    return max(1, word_estimate, character_estimate)
 
 
 def truncate_label(label: str, limit: int = MAX_SECTION_LABEL_LENGTH) -> str:

@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -47,6 +47,27 @@ def _is_retryable_error(exc: Exception) -> bool:
     if isinstance(exc, _TIMEOUT_EXCEPTIONS):
         return True
     return isinstance(exc, APIError) and exc.code in _RETRYABLE_STATUS_CODES
+
+
+async def _retry_transient[ResultT](
+    operation: Callable[[], Awaitable[ResultT]],
+    *,
+    max_retries: int = 1,
+    retry_delay_seconds: float = 0.5,
+    retryable_exceptions: tuple[type[Exception], ...] = (APIError, *_TIMEOUT_EXCEPTIONS),
+    is_retryable: Callable[[Exception], bool] = _is_retryable_error,
+) -> ResultT:
+    """Run an async operation with bounded retries on transient errors."""
+    attempt = 0
+    while True:
+        try:
+            return await operation()
+        except retryable_exceptions as exc:
+            if attempt < max_retries and is_retryable(exc):
+                attempt += 1
+                await asyncio.sleep(retry_delay_seconds)
+                continue
+            raise
 
 
 def _parse_structured_response[SchemaT: BaseModel](
@@ -288,33 +309,38 @@ class GeminiService:
         results = await asyncio.gather(*(_ocr_one(p, img) for p, img in page_images))
         return [(p, txt) for p, txt in results if txt]
 
+    async def _request_embedding(
+        self,
+        model_name: str,
+        formatted_text: str,
+        config: types.EmbedContentConfig,
+    ) -> Any:
+        """Perform a single concurrency-bounded embedding API call."""
+        client = self._get_client()
+        async with self._embed_semaphore:
+            return await client.aio.models.embed_content(
+                model=model_name,
+                contents=formatted_text,
+                config=config,
+            )
+
     async def _embed_single(
         self,
         formatted_text: str,
         obs: LLMEmbeddingObserver,
     ) -> tuple[list[float], int]:
-        """Embed one string at `EMBEDDING_DIMENSIONS` with 1 retry on transient failures."""
-        client = self._get_client()
+        """Embed one string at `EMBEDDING_DIMENSIONS` and validate the vector."""
         expected_dims = self._settings.EMBEDDING_DIMENSIONS
         model_name = self._settings.GEMINI_EMBEDDING_MODEL
         config = types.EmbedContentConfig(output_dimensionality=expected_dims)
 
-        response = None
-        for attempt in range(2):
-            try:
-                async with self._embed_semaphore:
-                    response = await client.aio.models.embed_content(
-                        model=model_name,
-                        contents=formatted_text,
-                        config=config,
-                    )
-                break
-            except (APIError, *_TIMEOUT_EXCEPTIONS) as exc:
-                if attempt == 0 and _is_retryable_error(exc):
-                    await asyncio.sleep(0.5)
-                    continue
-                obs.record_error(exc)
-                raise
+        try:
+            response = await _retry_transient(
+                lambda: self._request_embedding(model_name, formatted_text, config)
+            )
+        except (APIError, *_TIMEOUT_EXCEPTIONS) as exc:
+            obs.record_error(exc)
+            raise
 
         embeddings = getattr(response, "embeddings", None) or []
         if not embeddings:
