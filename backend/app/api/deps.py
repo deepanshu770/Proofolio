@@ -1,4 +1,4 @@
-"""Shared FastAPI authentication, Redis, SSE headers, and rate-limiter dependencies."""
+"""Shared FastAPI dependencies for auth, infrastructure adapters, services, and rate limits."""
 
 import time
 import uuid
@@ -7,17 +7,26 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 
 import redis.asyncio as aioredis
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Depends, Header, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.logging import bind_request_context
+from app.core.exceptions import AuthenticationError, RateLimitError
+from app.core.logging import bind_request_context, get_logger
 from app.core.redis_client import get_redis_client
+from app.core.s3_client import S3StorageService
 from app.core.security import SecurityError, verify_access_jwt, verify_internal_secret
+from app.services.auth_service import AuthService
+from app.services.candidate_service import CandidateService
 from app.services.dev_auth import is_dev_auth_bypass_enabled, upsert_dev_mock_candidate
+from app.services.document_service import DocumentService
+from app.services.gemini import GeminiService
+from app.services.github_sync import GitHubSyncService
+from app.services.public_portfolio_service import PublicPortfolioService
 
+logger = get_logger(__name__)
 bearer_scheme = HTTPBearer(auto_error=False)
 
 SSE_RESPONSE_HEADERS = {
@@ -35,15 +44,55 @@ class AuthenticatedCandidate:
     slug: str
 
 
+def get_s3_service() -> S3StorageService:
+    """Dependency factory for `S3StorageService`."""
+    return S3StorageService()
+
+
+def get_gemini_service() -> GeminiService:
+    """Dependency factory for `GeminiService`."""
+    return GeminiService()
+
+
+def get_github_service() -> GitHubSyncService:
+    """Dependency factory for `GitHubSyncService`."""
+    return GitHubSyncService()
+
+
+def get_auth_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AuthService:
+    """Dependency factory for `AuthService`."""
+    return AuthService(db)
+
+
+def get_candidate_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> CandidateService:
+    """Dependency factory for `CandidateService`."""
+    return CandidateService(db)
+
+
+def get_document_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> DocumentService:
+    """Dependency factory for `DocumentService`."""
+    return DocumentService(db)
+
+
+def get_public_portfolio_service(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> PublicPortfolioService:
+    """Dependency factory for `PublicPortfolioService`."""
+    return PublicPortfolioService(db)
+
+
 async def require_internal_secret(
     x_internal_secret: Annotated[str | None, Header(alias="X-Internal-Secret")] = None,
 ) -> None:
     """Guard internal server-to-server routes with X-Internal-Secret."""
     if not verify_internal_secret(x_internal_secret):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing internal API secret.",
-        )
+        raise AuthenticationError("Invalid or missing internal API secret.")
 
 
 async def get_current_candidate(
@@ -54,10 +103,7 @@ async def get_current_candidate(
     """Authenticate candidate dashboard endpoints using Authorization: Bearer <jwt>."""
     if credentials is None:
         if request.headers.get("authorization") is not None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authorization header.",
-            )
+            raise AuthenticationError("Invalid authorization header.")
         if is_dev_auth_bypass_enabled():
             candidate = await upsert_dev_mock_candidate(db)
             bind_request_context(candidate_id=str(candidate.id))
@@ -65,24 +111,15 @@ async def get_current_candidate(
                 candidate_id=candidate.id,
                 slug=candidate.slug,
             )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing bearer token.",
-        )
+        raise AuthenticationError("Missing bearer token.")
 
     if not credentials.credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing bearer token.",
-        )
+        raise AuthenticationError("Missing bearer token.")
     try:
         payload = verify_access_jwt(credentials.credentials)
         candidate_uuid = uuid.UUID(str(payload["sub"]))
     except (SecurityError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token.",
-        ) from exc
+        raise AuthenticationError("Invalid or expired access token.") from exc
 
     bind_request_context(candidate_id=str(candidate_uuid))
     return AuthenticatedCandidate(
@@ -132,9 +169,9 @@ def rate_limit(
             _, current_count = await pipe.execute()
 
             if int(current_count) >= limit:
-                raise HTTPException(
+                raise RateLimitError(
+                    f"Rate limit exceeded for {action}. Max {limit} requests per {window_seconds // 60} minutes.",
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=f"Rate limit exceeded for {action}. Max {limit} requests per {window_seconds // 60} minutes.",
                     headers={"Retry-After": str(window_seconds)},
                 )
 
@@ -142,8 +179,9 @@ def rate_limit(
             write_pipe.zadd(key, {f"{now_ms}:{uuid.uuid4().hex[:8]}": now_ms})
             write_pipe.expire(key, window_seconds + 5)
             await write_pipe.execute()
-        except RedisError:
-            # Fail open only if Redis is transiently unreachable
+        except RedisError as exc:
+            # Fail open only if Redis is transiently unreachable, but record telemetry
+            logger.warning("rate_limit_redis_unavailable", action=action, error=str(exc))
             return
 
     return _limiter

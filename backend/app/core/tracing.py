@@ -9,7 +9,7 @@ from functools import lru_cache
 from typing import Any
 
 from app.core.config import get_settings
-from app.core.logging import _scrub_string, get_logger
+from app.core.logging import get_logger, scrub_secrets
 
 logger = get_logger(__name__)
 
@@ -35,7 +35,7 @@ def _safe_call(action: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -
 
 def _scrub_span_text(value: str) -> str:
     """Redact credentials and email addresses from span attribute strings."""
-    return _EMAIL_RE.sub("[REDACTED_EMAIL]", _scrub_string(value))
+    return _EMAIL_RE.sub("[REDACTED_EMAIL]", scrub_secrets(value))
 
 
 def _set_otel_attributes(otel_span: Any, attributes: dict[str, Any] | None) -> None:

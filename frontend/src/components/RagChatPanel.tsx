@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Send, Sparkles } from "lucide-react";
 
+import { getErrorMessage, isAbortError } from "@/lib/api-error";
 import { streamRagChat } from "@/lib/sse";
 import type { ChatScope, CitationInfo } from "@/lib/types";
 
@@ -45,6 +46,12 @@ export function RagChatPanel({
   const abortRef = useRef<AbortController | null>(null);
   const msgSeqRef = useRef(0);
   const storageKey = `prooffolio:chat:${endpointUrl}`;
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -148,7 +155,13 @@ export function RagChatPanel({
         controller.signal,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to stream answer.";
+      if (isAbortError(err)) {
+        setMessages((prev) =>
+          prev.filter((m) => !(m.id === assistantMsgId && !m.content)),
+        );
+        return;
+      }
+      const msg = getErrorMessage(err, "Failed to stream answer.");
       setErrorMsg(msg);
       setMessages((prev) =>
         prev.map((m) =>
@@ -158,8 +171,10 @@ export function RagChatPanel({
         ),
       );
     } finally {
-      setIsStreaming(false);
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setIsStreaming(false);
+      }
     }
   };
 

@@ -1,3 +1,4 @@
+import { ApiClientError, apiRequest } from "@/lib/api-error";
 import type { ChatDoneEvent, ChatScope, CitationInfo } from "@/lib/types";
 
 export interface StreamSseCallbacks {
@@ -30,26 +31,19 @@ export async function streamRagChat(
   callbacks: StreamSseCallbacks,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(endpointUrl, {
+  const response = await apiRequest(endpointUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query, scope }),
     signal,
+    fallbackError: "Chat request failed.",
   });
 
-  if (!response.ok) {
-    let detail = `Chat request failed (${response.status})`;
-    try {
-      const errBody = await response.json();
-      if (errBody?.detail) detail = String(errBody.detail);
-    } catch {
-      // ignore non-JSON error
-    }
-    throw new Error(detail);
-  }
-
   if (!response.body) {
-    throw new Error("Streaming response body was empty.");
+    throw new ApiClientError("Streaming response body was empty.", {
+      status: 502,
+      code: "empty_stream",
+    });
   }
 
   const reader = response.body.getReader();
@@ -73,30 +67,53 @@ export async function streamRagChat(
 
     if (!eventName || !dataLines.length) return;
     const rawJson = dataLines.join("\n");
-    const parsed = JSON.parse(rawJson);
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    } catch (err) {
+      throw new ApiClientError("Received malformed streaming event from server.", {
+        status: 502,
+        code: "malformed_sse_frame",
+        cause: err,
+      });
+    }
 
     if (eventName === "citations") {
-      callbacks.onCitations(parsed as Record<string, CitationInfo>);
+      callbacks.onCitations(parsed as unknown as Record<string, CitationInfo>);
     } else if (eventName === "token") {
       callbacks.onToken(String(parsed.delta ?? ""));
+    } else if (eventName === "error") {
+      throw new ApiClientError(
+        typeof parsed.message === "string" && parsed.message
+          ? parsed.message
+          : "Streaming response failed.",
+        {
+          status: 502,
+          code: typeof parsed.code === "string" ? parsed.code : "stream_error",
+        },
+      );
     } else if (eventName === "done") {
-      callbacks.onDone(parsed as ChatDoneEvent);
+      callbacks.onDone(parsed as unknown as ChatDoneEvent);
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split("\n\n");
-    buffer = parts.pop() ?? "";
-    for (const part of parts) {
-      processBlock(part);
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        processBlock(part);
+      }
     }
-  }
 
-  if (buffer.trim()) {
-    processBlock(buffer);
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  } finally {
+    reader.releaseLock();
   }
 }

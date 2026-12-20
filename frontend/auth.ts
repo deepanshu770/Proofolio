@@ -67,24 +67,32 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           throw new Error("GitHub OAuth profile did not include a user identifier.");
         }
 
-        const response = await fetch(`${getBackendInternalUrl()}/api/internal/auth/github-sync`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Internal-Secret": internalSecret,
-          },
-          body: JSON.stringify({
-            github_id: githubId,
-            github_username: githubUsername,
-            email: githubProfile.email ?? token.email ?? null,
-            github_access_token: account.access_token,
-          }),
-          cache: "no-store",
-        });
+        let response: Response;
+        try {
+          response = await fetch(`${getBackendInternalUrl()}/api/internal/auth/github-sync`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Internal-Secret": internalSecret,
+            },
+            body: JSON.stringify({
+              github_id: githubId,
+              github_username: githubUsername,
+              email: githubProfile.email ?? token.email ?? null,
+              github_access_token: account.access_token,
+            }),
+            cache: "no-store",
+            signal: AbortSignal.timeout(15000),
+          });
+        } catch (err) {
+          console.error("Failed to reach backend github-sync endpoint:", err);
+          throw new Error("Authentication service is temporarily unavailable.");
+        }
 
         if (!response.ok) {
-          const detail = await response.text();
-          throw new Error(`Failed to sync GitHub user with backend (${response.status}): ${detail}`);
+          const detail = await response.text().catch(() => "");
+          console.error("Backend github-sync rejected OAuth sign-in:", response.status, detail);
+          throw new Error(`Unable to complete GitHub sign-in (${response.status}).`);
         }
 
         const parsed = githubSyncResponseSchema.parse(await response.json());

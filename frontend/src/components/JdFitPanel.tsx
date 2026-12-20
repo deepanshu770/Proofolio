@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, CheckCircle2, Copy, Download, Loader2, Sparkles } from "lucide-react";
 
+import { fetchJson, getErrorMessage, isAbortError } from "@/lib/api-error";
 import { getPublicApiBaseUrl } from "@/lib/sse";
 import type { CitationInfo, CitationRef, JDFitResponse } from "@/lib/types";
 
@@ -27,6 +28,15 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
   const [result, setResult] = useState<JDFitResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      analyzeAbortRef.current?.abort();
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -68,6 +78,10 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
 
   const handleAnalyze = async () => {
     if (normalizedJd.length < 20 || loading || isUnchanged) return;
+    analyzeAbortRef.current?.abort();
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+
     setLoading(true);
     setErrorMsg(null);
     setStepIdx(0);
@@ -76,24 +90,30 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
     const t2 = setTimeout(() => setStepIdx(2), 2400);
 
     try {
-      const resp = await fetch(`${getPublicApiBaseUrl()}/api/public/u/${slug}/jd-fit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ job_description: jobDescription }),
-      });
-      if (!resp.ok) {
-        const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || `JD Fit analysis failed (${resp.status})`);
-      }
-      const data = (await resp.json()) as JDFitResponse;
+      const data = await fetchJson<JDFitResponse>(
+        `${getPublicApiBaseUrl()}/api/public/u/${encodeURIComponent(slug)}/jd-fit`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_description: jobDescription }),
+          signal: controller.signal,
+          timeoutMs: 60_000,
+          fallbackError: "JD Fit analysis failed.",
+        },
+      );
       setResult(data);
       setLastAnalyzedJd(normalizedJd);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to analyze job description.");
+      if (!isAbortError(err)) {
+        setErrorMsg(getErrorMessage(err, "Failed to analyze job description."));
+      }
     } finally {
       clearTimeout(t1);
       clearTimeout(t2);
-      setLoading(false);
+      if (analyzeAbortRef.current === controller) {
+        analyzeAbortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -111,9 +131,14 @@ export function JdFitPanel({ slug, onInspectCitation }: JdFitPanelProps) {
 
   const handleCopyMarkdown = async () => {
     if (!result?.markdown_export) return;
-    await navigator.clipboard.writeText(result.markdown_export);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(result.markdown_export);
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setErrorMsg("Unable to copy to clipboard. Use Download .md instead.");
+    }
   };
 
   const handleDownloadMarkdown = () => {

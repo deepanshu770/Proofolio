@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 
+import { apiRequest, getErrorMessage } from "@/lib/api-error";
 import type { CareerInsightResponse } from "@/lib/types";
 
 interface InsightsStudioTabProps {
@@ -46,6 +47,7 @@ export function InsightsStudioTab({ insights, onRefresh }: InsightsStudioTabProp
   const [questionPrompt, setQuestionPrompt] = useState<string>(GUIDED_PROMPTS[0].prompt);
   const [answerText, setAnswerText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const selectTemplate = (tpl: (typeof GUIDED_PROMPTS)[number]) => {
@@ -59,11 +61,14 @@ export function InsightsStudioTab({ insights, onRefresh }: InsightsStudioTabProp
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!questionPrompt.trim() || !answerText.trim()) return;
+    if (!questionPrompt.trim() || !answerText.trim()) {
+      setErrorMsg("Both a question prompt and evidence answer are required.");
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     try {
-      const resp = await fetch("/api/backend/candidate/insights", {
+      await apiRequest("/api/backend/candidate/insights", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -71,23 +76,32 @@ export function InsightsStudioTab({ insights, onRefresh }: InsightsStudioTabProp
           question_prompt: questionPrompt.trim(),
           answer_text: answerText.trim(),
         }),
+        fallbackError: "Failed to index career insight.",
       });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => null);
-        throw new Error(err?.detail || "Failed to index career insight.");
-      }
       setAnswerText("");
       await onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to save insight.");
+      setErrorMsg(getErrorMessage(err, "Failed to save insight."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    await fetch(`/api/backend/candidate/insights/${id}`, { method: "DELETE" });
-    await onRefresh();
+    if (deletingId) return;
+    setDeletingId(id);
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/backend/candidate/insights/${id}`, {
+        method: "DELETE",
+        fallbackError: "Failed to delete career insight.",
+      });
+      await onRefresh();
+    } catch (err) {
+      setErrorMsg(getErrorMessage(err, "Failed to delete career insight."));
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
@@ -198,11 +212,20 @@ export function InsightsStudioTab({ insights, onRefresh }: InsightsStudioTabProp
               </div>
               <button
                 type="button"
+                disabled={deletingId === item.id}
                 onClick={() => void handleDelete(item.id)}
+<<<<<<< HEAD
                 className="shrink-0 rounded-lg p-2 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
+=======
+                className="rounded p-1.5 text-ledger-muted hover:bg-ledger-error-bg hover:text-ledger-error disabled:opacity-50"
+>>>>>>> cleaning
                 aria-label="Delete insight"
               >
-                <Trash2 className="h-4 w-4" />
+                {deletingId === item.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
               </button>
             </div>
           </div>

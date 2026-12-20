@@ -1,26 +1,32 @@
 """Citation-grounded Recruiter RAG Chat streaming service with Redis caching."""
 
-import hashlib
+import asyncio
 import json
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+import httpx
 import redis.asyncio as aioredis
 from google.genai.errors import APIError
-from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.core.redis_client import get_redis_client
 from app.core.tracing import TelemetryTracer, get_tracer
-from app.models.analytics_event import AnalyticsEvent
+from app.domain.models import RetrievedChunk
+from app.domain.ports import CachePort, ChatStreamerPort
 from app.schemas.public import ChatScope, CitationInfo
+from app.services.analytics_logger import AnalyticsRecorder
+from app.services.cache import RedisJsonCache, build_versioned_cache_key
 from app.services.gemini import GeminiService, GeminiServiceError
-from app.services.retrieval import RetrievedChunk, hybrid_retrieve
+from app.services.retrieval import hybrid_retrieve
 
 logger = get_logger(__name__)
 
@@ -44,6 +50,8 @@ CHAT_SYSTEM_PROMPT = (
 
 _CITATION_TOKEN_RE = re.compile(r"\[(C\d+(?:\s*,\s*C\d+)*)\]")
 
+SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
 
 def _format_sse(event: str, payload: dict[str, Any]) -> str:
     """Format an event name and JSON payload into an SSE wire-protocol frame."""
@@ -57,9 +65,7 @@ def build_chat_cache_key(
     query: str,
 ) -> str:
     """Build a versioned Redis cache key invalidated on `index_version` bumps."""
-    normalized_query = " ".join(query.strip().lower().split())
-    query_hash = hashlib.sha256(normalized_query.encode("utf-8")).hexdigest()[:32]
-    return f"rag:{candidate_id}:v{index_version}:{scope}:p3:{query_hash}"
+    return build_versioned_cache_key("rag", candidate_id, index_version, query, scope, "p3")
 
 
 def _build_citation_map(chunks: list[RetrievedChunk]) -> dict[str, dict[str, Any]]:
@@ -137,48 +143,62 @@ def _split_trailing_bracket(combined: str) -> tuple[str, str]:
     return combined, ""
 
 
-async def _get_cached_chat(redis: aioredis.Redis, cache_key: str) -> dict[str, Any] | None:
-    """Fetch and parse a cached RAG chat payload from Redis, failing open on Redis errors."""
-    try:
-        cached_raw = await redis.get(cache_key)
-    except RedisError:
-        return None
-    return json.loads(cached_raw) if cached_raw else None
+def _safe_chat_error_details(exc: Exception) -> tuple[str, str]:
+    """Map internal retrieval/generation exceptions to safe SSE error codes and messages."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "gateway_timeout", "The AI assistant timed out. Please retry."
+    if isinstance(exc, APIError):
+        if getattr(exc, "code", None) == 429:
+            return "ai_rate_limited", "AI service is temporarily rate-limited. Please retry shortly."
+        return "ai_service_unavailable", "Temporarily unable to generate an answer. Please retry."
+    if isinstance(exc, GeminiServiceError):
+        return "ai_service_unavailable", "Temporarily unable to generate an answer. Please retry."
+    if isinstance(exc, SQLAlchemyError):
+        return "retrieval_unavailable", "Knowledge retrieval is temporarily unavailable. Please retry."
+    return "internal_error", "Unable to complete response right now. Please retry."
 
 
-async def _set_cached_chat(
-    redis: aioredis.Redis,
-    cache_key: str,
-    *,
-    citations: dict[str, Any],
-    answer: str,
-    answered: bool,
-) -> None:
-    """Persist a completed RAG chat response to Redis with the configured TTL."""
-    try:
-        await redis.set(
-            cache_key,
-            json.dumps(
-                {"citations": citations, "answer": answer, "answered": answered},
-                ensure_ascii=False,
-            ),
-            ex=CHAT_CACHE_TTL_SECONDS,
-        )
-    except RedisError:
-        pass
+class RagChatService:
+    """Orchestrates cached Hybrid RAG retrieval and grounded SSE token streaming."""
 
+    def __init__(
+        self,
+        *,
+        streamer: ChatStreamerPort,
+        cache: CachePort,
+        analytics: AnalyticsRecorder,
+        tracer: TelemetryTracer,
+        session_factory: SessionFactory | None = None,
+        retrieve_fn: Callable[..., Any] | None = None,
+    ) -> None:
+        """Initialize the chat service with segregated infrastructure ports."""
+        self._streamer = streamer
+        self._cache = cache
+        self._analytics = analytics
+        self._tracer = tracer
+        self._session_factory = session_factory or AsyncSessionLocal
+        self._retrieve_fn = retrieve_fn or hybrid_retrieve
 
-async def _log_chat_event(
-    candidate_id: UUID,
-    query: str,
-    answered: bool,
-    latency_ms: int,
-    cache_hit: bool,
-) -> None:
-    """Persist a recruiter chat query or refusal event to `analytics_events`."""
-    async with AsyncSessionLocal() as session:
-        session.add(
-            AnalyticsEvent(
+    async def _finalize_turn(
+        self,
+        *,
+        trace: Any,
+        candidate_id: UUID,
+        query: str,
+        answer: str,
+        answered: bool,
+        cache_hit: bool,
+        start: float,
+        log_analytics: bool,
+        refusal_reason: str | None = None,
+        citation_count: int = 0,
+        ttft_s: float | None = None,
+        error: Exception | None = None,
+    ) -> str:
+        """Record chat analytics, update trace metadata, and build the final `done` SSE frame."""
+        latency_ms = max(1, int((time.perf_counter() - start) * 1000))
+        if log_analytics and error is None:
+            await self._analytics.record(
                 candidate_id=candidate_id,
                 event_type="chat_query" if answered else "chat_refusal",
                 query_text=query[:1000],
@@ -186,48 +206,333 @@ async def _log_chat_event(
                 latency_ms=latency_ms,
                 cache_hit=cache_hit,
             )
+
+        metadata: dict[str, Any] = {"cache_hit": cache_hit, "answered": answered}
+        if ttft_s is not None:
+            metadata["ttft_ms"] = round(ttft_s * 1000, 2)
+        if refusal_reason and not cache_hit and not error:
+            metadata["refusal_reason"] = refusal_reason
+        if not cache_hit and error is None and refusal_reason is None:
+            metadata["latency_ms"] = latency_ms
+
+        trace_kwargs: dict[str, Any] = {
+            "output": {"answer": answer, "answered": answered, "citation_count": citation_count},
+            "metadata": metadata,
+        }
+        if error is not None:
+            trace_kwargs["level"] = "ERROR"
+            trace_kwargs["status_message"] = str(error)
+        trace.update(**trace_kwargs)
+
+        return _format_sse(
+            "done",
+            {"latency_ms": latency_ms, "cache_hit": cache_hit, "answered": answered},
         )
-        await session.commit()
 
+    async def _emit_error_frames(
+        self,
+        *,
+        trace: Any,
+        candidate_id: UUID,
+        query: str,
+        collected_parts: list[str],
+        start: float,
+        ttft_s: float | None,
+        exc: Exception,
+    ) -> list[str]:
+        """Build SSE `error` and `done` frames when retrieval or generation fails."""
+        err_code, safe_msg = _safe_chat_error_details(exc)
+        partial = bool(collected_parts)
+        if partial:
+            safe_msg = "Response interrupted before completion. Please retry."
 
-async def _finalize_chat_turn(
-    *,
-    trace: Any,
-    candidate_id: UUID,
-    query: str,
-    answer: str,
-    answered: bool,
-    cache_hit: bool,
-    start: float,
-    log_analytics: bool,
-    refusal_reason: str | None = None,
-    citation_count: int = 0,
-    ttft_s: float | None = None,
-    error: Exception | None = None,
-) -> str:
-    """Record chat analytics, update Langfuse trace metadata, and build the final `done` SSE frame."""
-    latency_ms = max(1, int((time.perf_counter() - start) * 1000))
-    if log_analytics and error is None:
-        await _log_chat_event(candidate_id, query, answered, latency_ms, cache_hit=cache_hit)
+        error_frame = _format_sse(
+            "error",
+            {"code": err_code, "message": safe_msg, "partial": partial},
+        )
+        done_frame = await self._finalize_turn(
+            trace=trace,
+            candidate_id=candidate_id,
+            query=query,
+            answer="".join(collected_parts),
+            answered=False,
+            cache_hit=False,
+            start=start,
+            log_analytics=False,
+            ttft_s=ttft_s,
+            error=exc,
+        )
+        return [error_frame, done_frame]
 
-    metadata: dict[str, Any] = {"cache_hit": cache_hit, "answered": answered}
-    if ttft_s is not None:
-        metadata["ttft_ms"] = round(ttft_s * 1000, 2)
-    if refusal_reason and not cache_hit and not error:
-        metadata["refusal_reason"] = refusal_reason
-    if not cache_hit and error is None and refusal_reason is None:
-        metadata["latency_ms"] = latency_ms
+    async def _retrieve_context(
+        self,
+        *,
+        candidate_id: UUID,
+        query: str,
+        scope: ChatScope,
+        refusal_reasons: list[str],
+    ) -> list[RetrievedChunk]:
+        """Run Hybrid RAG retrieval inside a scoped database session."""
+        async with self._session_factory() as session:
+            return await self._retrieve_fn(
+                session=session,
+                candidate_id=candidate_id,
+                query=query,
+                scope=scope,
+                top_k=5,
+                gemini_service=self._streamer,
+                refusal_reason_out=refusal_reasons,
+                allow_holistic_expansion=True,
+            )
 
-    trace_kwargs: dict[str, Any] = {
-        "output": {"answer": answer, "answered": answered, "citation_count": citation_count},
-        "metadata": metadata,
-    }
-    if error is not None:
-        trace_kwargs["level"] = "ERROR"
-        trace_kwargs["status_message"] = str(error)
-    trace.update(**trace_kwargs)
+    async def _stream_cached_response(
+        self,
+        *,
+        trace: Any,
+        cached: dict[str, Any],
+        candidate_id: UUID,
+        query: str,
+        start: float,
+        log_analytics: bool,
+    ) -> AsyncIterator[str]:
+        """Replay a cached chat answer as SSE `citations`, `token`, and `done` frames."""
+        citations = cached.get("citations", {})
+        answer = cached.get("answer", REFUSAL_MESSAGE)
+        answered = bool(cached.get("answered", False))
 
-    return _format_sse("done", {"latency_ms": latency_ms, "cache_hit": cache_hit, "answered": answered})
+        yield _format_sse("citations", citations)
+        ttft_s = max(0.0, time.perf_counter() - start)
+        yield _format_sse("token", {"delta": answer})
+        yield await self._finalize_turn(
+            trace=trace,
+            candidate_id=candidate_id,
+            query=query,
+            answer=answer,
+            answered=answered,
+            cache_hit=True,
+            start=start,
+            log_analytics=log_analytics,
+            refusal_reason=None if answered else "model_refusal",
+            citation_count=len(citations),
+            ttft_s=ttft_s,
+        )
+
+    async def _stream_empty_retrieval_refusal(
+        self,
+        *,
+        trace: Any,
+        cache_key: str,
+        candidate_id: UUID,
+        query: str,
+        refusal_reason: str,
+        start: float,
+        log_analytics: bool,
+    ) -> AsyncIterator[str]:
+        """Emit and cache the deterministic refusal when retrieval finds no grounded chunks."""
+        yield _format_sse("citations", {})
+        yield _format_sse("token", {"delta": REFUSAL_MESSAGE})
+        await self._cache.set_json(
+            cache_key,
+            {"citations": {}, "answer": REFUSAL_MESSAGE, "answered": False},
+            CHAT_CACHE_TTL_SECONDS,
+        )
+        yield await self._finalize_turn(
+            trace=trace,
+            candidate_id=candidate_id,
+            query=query,
+            answer=REFUSAL_MESSAGE,
+            answered=False,
+            cache_hit=False,
+            start=start,
+            log_analytics=log_analytics,
+            refusal_reason=refusal_reason,
+        )
+
+    async def stream_events(
+        self,
+        *,
+        candidate_id: UUID,
+        index_version: int,
+        query: str,
+        scope: ChatScope = "all",
+        log_analytics: bool = True,
+        session_id: str | None = None,
+    ) -> AsyncIterator[str]:
+        """Stream citation-grounded RAG SSE events with Redis caching, metrics, and tracing."""
+        start = time.perf_counter()
+        cache_key = build_chat_cache_key(candidate_id, index_version, scope, query)
+
+        with self._tracer.trace_request(
+            "answer-recruiter-chat",
+            as_type="chain",
+            user_id=str(candidate_id),
+            session_id=session_id,
+            tags=["feature:rag-chat", f"scope:{scope}"],
+            input_data={"query": query, "scope": scope},
+            metadata={
+                "candidate_id": str(candidate_id),
+                "index_version": index_version,
+                "scope": scope,
+            },
+        ) as trace:
+            cached = await self._cache.get_json(cache_key)
+            if isinstance(cached, dict):
+                async for frame in self._stream_cached_response(
+                    trace=trace,
+                    cached=cached,
+                    candidate_id=candidate_id,
+                    query=query,
+                    start=start,
+                    log_analytics=log_analytics,
+                ):
+                    yield frame
+                return
+
+            refusal_reasons: list[str] = []
+            try:
+                chunks = await self._retrieve_context(
+                    candidate_id=candidate_id,
+                    query=query,
+                    scope=scope,
+                    refusal_reasons=refusal_reasons,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                err_code, _ = _safe_chat_error_details(exc)
+                logger.exception(
+                    "chat_retrieval_failed",
+                    candidate_id=str(candidate_id),
+                    error_code=err_code,
+                    error=str(exc),
+                )
+                for frame in await self._emit_error_frames(
+                    trace=trace,
+                    candidate_id=candidate_id,
+                    query=query,
+                    collected_parts=[],
+                    start=start,
+                    ttft_s=None,
+                    exc=exc,
+                ):
+                    yield frame
+                return
+
+            if not chunks:
+                refusal_reason = refusal_reasons[0] if refusal_reasons else "below_threshold"
+                async for frame in self._stream_empty_retrieval_refusal(
+                    trace=trace,
+                    cache_key=cache_key,
+                    candidate_id=candidate_id,
+                    query=query,
+                    refusal_reason=refusal_reason,
+                    start=start,
+                    log_analytics=log_analytics,
+                ):
+                    yield frame
+                return
+
+            citation_map = _build_citation_map(chunks)
+            valid_ids = set(citation_map.keys())
+            yield _format_sse("citations", citation_map)
+
+            user_prompt = _build_user_prompt(query, chunks)
+            collected_parts: list[str] = []
+            pending_bracket = ""
+            ttft_s: float | None = None
+
+            def _observe_ttft() -> float:
+                """Record Time to First Token once on the first emitted token or error."""
+                nonlocal ttft_s
+                if ttft_s is None:
+                    ttft_s = max(0.0, time.perf_counter() - start)
+                return ttft_s
+
+            try:
+                async for raw_delta in self._streamer.stream_grounded_chat(
+                    CHAT_SYSTEM_PROMPT,
+                    user_prompt,
+                ):
+                    combined, pending_bracket = _split_trailing_bracket(
+                        pending_bracket + raw_delta
+                    )
+                    if combined:
+                        safe_delta = _filter_invalid_citations(combined, valid_ids)
+                        if safe_delta:
+                            _observe_ttft()
+                            collected_parts.append(safe_delta)
+                            yield _format_sse("token", {"delta": safe_delta})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — SSE boundary must emit safe error+done frames
+                err_code, _ = _safe_chat_error_details(exc)
+                log_fn = (
+                    logger.error
+                    if isinstance(exc, (APIError, GeminiServiceError, TimeoutError, httpx.HTTPError))
+                    else logger.exception
+                )
+                log_fn(
+                    "chat_stream_generation_failed",
+                    candidate_id=str(candidate_id),
+                    error_code=err_code,
+                    partial=bool(collected_parts),
+                    error=str(exc),
+                )
+                recorded_ttft = ttft_s
+                _observe_ttft()
+                for frame in await self._emit_error_frames(
+                    trace=trace,
+                    candidate_id=candidate_id,
+                    query=query,
+                    collected_parts=collected_parts,
+                    start=start,
+                    ttft_s=recorded_ttft,
+                    exc=exc,
+                ):
+                    yield frame
+                return
+
+            if pending_bracket:
+                safe_tail = _filter_invalid_citations(pending_bracket, valid_ids)
+                if safe_tail:
+                    _observe_ttft()
+                    collected_parts.append(safe_tail)
+                    yield _format_sse("token", {"delta": safe_tail})
+
+            full_answer = "".join(collected_parts).strip()
+            is_refusal = (
+                not full_answer
+                or REFUSAL_MESSAGE.lower() in full_answer.lower()
+                or not _CITATION_TOKEN_RE.search(full_answer)
+            )
+            if is_refusal and not full_answer:
+                full_answer = REFUSAL_MESSAGE
+                _observe_ttft()
+                yield _format_sse("token", {"delta": REFUSAL_MESSAGE})
+
+            answered = not is_refusal
+            await self._cache.set_json(
+                cache_key,
+                {
+                    "citations": citation_map if answered else {},
+                    "answer": full_answer,
+                    "answered": answered,
+                },
+                CHAT_CACHE_TTL_SECONDS,
+            )
+            yield await self._finalize_turn(
+                trace=trace,
+                candidate_id=candidate_id,
+                query=query,
+                answer=full_answer,
+                answered=answered,
+                cache_hit=False,
+                start=start,
+                log_analytics=log_analytics,
+                refusal_reason="model_refusal" if is_refusal else None,
+                citation_count=len(_CITATION_TOKEN_RE.findall(full_answer)),
+                ttft_s=ttft_s if ttft_s is not None else 0.0,
+            )
 
 
 async def stream_rag_chat_events(
@@ -235,167 +540,27 @@ async def stream_rag_chat_events(
     index_version: int,
     query: str,
     scope: ChatScope = "all",
-    gemini_service: GeminiService | None = None,
+    gemini_service: ChatStreamerPort | None = None,
     redis_client: aioredis.Redis | None = None,
     log_analytics: bool = True,
     tracer: TelemetryTracer | None = None,
     session_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream citation-grounded RAG SSE events with Redis caching, metrics, and tracing."""
-    start = time.perf_counter()
-    redis = redis_client or get_redis_client()
-    gemini = gemini_service or GeminiService()
-    active_tracer = tracer or get_tracer()
-    cache_key = build_chat_cache_key(candidate_id, index_version, scope, query)
-
-    with active_tracer.trace_request(
-        "answer-recruiter-chat",
-        as_type="chain",
-        user_id=str(candidate_id),
+    service = RagChatService(
+        streamer=gemini_service or GeminiService(),
+        cache=RedisJsonCache(redis_client or get_redis_client()),
+        analytics=AnalyticsRecorder(session_factory=lambda: AsyncSessionLocal()),
+        tracer=tracer or get_tracer(),
+        session_factory=lambda: AsyncSessionLocal(),
+        retrieve_fn=lambda **kw: hybrid_retrieve(**kw),
+    )
+    async for frame in service.stream_events(
+        candidate_id=candidate_id,
+        index_version=index_version,
+        query=query,
+        scope=scope,
+        log_analytics=log_analytics,
         session_id=session_id,
-        tags=["feature:rag-chat", f"scope:{scope}"],
-        input_data={"query": query, "scope": scope},
-        metadata={
-            "candidate_id": str(candidate_id),
-            "index_version": index_version,
-            "scope": scope,
-        },
-    ) as trace:
-        cached = await _get_cached_chat(redis, cache_key)
-        if cached is not None:
-            citations = cached.get("citations", {})
-            answer = cached.get("answer", REFUSAL_MESSAGE)
-            answered = bool(cached.get("answered", False))
-
-            yield _format_sse("citations", citations)
-            ttft_s = max(0.0, time.perf_counter() - start)
-            yield _format_sse("token", {"delta": answer})
-            yield await _finalize_chat_turn(
-                trace=trace,
-                candidate_id=candidate_id,
-                query=query,
-                answer=answer,
-                answered=answered,
-                cache_hit=True,
-                start=start,
-                log_analytics=log_analytics,
-                refusal_reason=None if answered else "model_refusal",
-                citation_count=len(citations),
-                ttft_s=ttft_s,
-            )
-            return
-
-        refusal_reasons: list[str] = []
-        async with AsyncSessionLocal() as session:
-            chunks = await hybrid_retrieve(
-                session=session,
-                candidate_id=candidate_id,
-                query=query,
-                scope=scope,
-                top_k=5,
-                gemini_service=gemini,
-                refusal_reason_out=refusal_reasons,
-                allow_holistic_expansion=True,
-            )
-
-        if not chunks:
-            refusal_reason = refusal_reasons[0] if refusal_reasons else "below_threshold"
-            yield _format_sse("citations", {})
-            yield _format_sse("token", {"delta": REFUSAL_MESSAGE})
-            await _set_cached_chat(redis, cache_key, citations={}, answer=REFUSAL_MESSAGE, answered=False)
-            yield await _finalize_chat_turn(
-                trace=trace,
-                candidate_id=candidate_id,
-                query=query,
-                answer=REFUSAL_MESSAGE,
-                answered=False,
-                cache_hit=False,
-                start=start,
-                log_analytics=log_analytics,
-                refusal_reason=refusal_reason,
-            )
-            return
-
-        citation_map = _build_citation_map(chunks)
-        valid_ids = set(citation_map.keys())
-        yield _format_sse("citations", citation_map)
-
-        user_prompt = _build_user_prompt(query, chunks)
-        collected_parts: list[str] = []
-        pending_bracket = ""
-        ttft_recorded = False
-        ttft_s = 0.0
-
-        def _observe_ttft() -> None:
-            """Record Time to First Token once on the first emitted token or fallback."""
-            nonlocal ttft_recorded, ttft_s
-            if not ttft_recorded:
-                ttft_recorded = True
-                ttft_s = max(0.0, time.perf_counter() - start)
-
-        try:
-            async for raw_delta in gemini.stream_grounded_chat(CHAT_SYSTEM_PROMPT, user_prompt):
-                combined, pending_bracket = _split_trailing_bracket(pending_bracket + raw_delta)
-                if combined:
-                    safe_delta = _filter_invalid_citations(combined, valid_ids)
-                    if safe_delta:
-                        _observe_ttft()
-                        collected_parts.append(safe_delta)
-                        yield _format_sse("token", {"delta": safe_delta})
-        except (APIError, GeminiServiceError) as exc:
-            if not collected_parts:
-                err_text = f"Temporarily unable to generate answer ({exc}). Please retry."
-                _observe_ttft()
-                yield _format_sse("token", {"delta": err_text})
-                yield await _finalize_chat_turn(
-                    trace=trace,
-                    candidate_id=candidate_id,
-                    query=query,
-                    answer=err_text,
-                    answered=False,
-                    cache_hit=False,
-                    start=start,
-                    log_analytics=False,
-                    error=exc,
-                )
-                return
-
-        if pending_bracket:
-            safe_tail = _filter_invalid_citations(pending_bracket, valid_ids)
-            if safe_tail:
-                _observe_ttft()
-                collected_parts.append(safe_tail)
-                yield _format_sse("token", {"delta": safe_tail})
-
-        full_answer = "".join(collected_parts).strip()
-        is_refusal = (
-            not full_answer
-            or REFUSAL_MESSAGE.lower() in full_answer.lower()
-            or not _CITATION_TOKEN_RE.search(full_answer)
-        )
-        if is_refusal and not full_answer:
-            full_answer = REFUSAL_MESSAGE
-            _observe_ttft()
-            yield _format_sse("token", {"delta": REFUSAL_MESSAGE})
-
-        answered = not is_refusal
-        await _set_cached_chat(
-            redis,
-            cache_key,
-            citations=citation_map if answered else {},
-            answer=full_answer,
-            answered=answered,
-        )
-        yield await _finalize_chat_turn(
-            trace=trace,
-            candidate_id=candidate_id,
-            query=query,
-            answer=full_answer,
-            answered=answered,
-            cache_hit=False,
-            start=start,
-            log_analytics=log_analytics,
-            refusal_reason="model_refusal" if is_refusal else None,
-            citation_count=len(_CITATION_TOKEN_RE.findall(full_answer)),
-            ttft_s=ttft_s,
-        )
+    ):
+        yield frame

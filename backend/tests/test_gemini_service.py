@@ -7,7 +7,7 @@ from google.genai.errors import APIError
 
 from app.core.config import get_settings
 from app.schemas.portfolio import CandidatePortfolioSchema
-from app.services.gemini import GeminiService
+from app.services.gemini import GeminiService, _retry_transient
 
 
 def _sample_portfolio_json(name: str = "Ada Lovelace") -> str:
@@ -114,3 +114,77 @@ async def test_embed_texts_retries_transient_error_and_embeds_individually(
     assert len(vectors) == 1
     assert len(vectors[0]) == 768
     assert seen_contents == ["title: Resume: Summary | text: Built distributed systems."]
+
+
+async def test_retry_transient_retries_up_to_max_retries_and_skips_non_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_retry_transient retries transient errors up to max_retries and raises non-retryable immediately."""
+    sleeps: list[float] = []
+
+    async def _record_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("app.services.gemini.asyncio.sleep", _record_sleep)
+
+    transient_attempts = 0
+
+    async def _fail_twice_then_succeed() -> str:
+        nonlocal transient_attempts
+        transient_attempts += 1
+        if transient_attempts <= 2:
+            raise TimeoutError("timed out")
+        return "ok"
+
+    assert await _retry_transient(_fail_twice_then_succeed, max_retries=2, retry_delay_seconds=0.25) == "ok"
+    assert transient_attempts == 3
+    assert sleeps == [0.25, 0.25]
+
+    non_retryable_attempts = 0
+
+    async def _fail_with_400() -> str:
+        nonlocal non_retryable_attempts
+        non_retryable_attempts += 1
+        raise APIError(400, {"error": {"message": "Bad request"}})
+
+    with pytest.raises(APIError):
+        await _retry_transient(_fail_with_400, max_retries=2)
+    assert non_retryable_attempts == 1
+
+
+async def test_embed_query_does_not_retry_non_retryable_error_and_stops_after_one_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """embed_query skips retry on 400 and raises after 1 retry on persistent 503."""
+    async def _no_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.services.gemini.asyncio.sleep", _no_sleep)
+
+    attempts_400 = 0
+
+    async def _embed_400(model: str, contents: str, config) -> object:
+        nonlocal attempts_400
+        attempts_400 += 1
+        raise APIError(400, {"error": {"message": "Invalid input"}})
+
+    client_400 = py_types.SimpleNamespace(
+        aio=py_types.SimpleNamespace(models=py_types.SimpleNamespace(embed_content=_embed_400))
+    )
+    with pytest.raises(APIError):
+        await GeminiService(client=client_400).embed_query("distributed cache")
+    assert attempts_400 == 1
+
+    attempts_503 = 0
+
+    async def _embed_503(model: str, contents: str, config) -> object:
+        nonlocal attempts_503
+        attempts_503 += 1
+        raise APIError(503, {"error": {"message": "Unavailable"}})
+
+    client_503 = py_types.SimpleNamespace(
+        aio=py_types.SimpleNamespace(models=py_types.SimpleNamespace(embed_content=_embed_503))
+    )
+    with pytest.raises(APIError):
+        await GeminiService(client=client_503).embed_query("distributed cache")
+    assert attempts_503 == 2

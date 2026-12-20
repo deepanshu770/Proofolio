@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 import { GitHubIcon } from "@/components/BrandIcons";
-
+import { apiRequest, fetchJson, getErrorMessage } from "@/lib/api-error";
 import type { DocumentResponse, GitHubRepoItem } from "@/lib/types";
 
 const GitHubRepoPickerModal = dynamic(
@@ -62,6 +62,7 @@ export function SourcesManagerTab({
   const [selectedRepos, setSelectedRepos] = useState<Set<string>>(new Set());
   const [syncingRepos, setSyncingRepos] = useState(false);
 
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
@@ -74,24 +75,25 @@ export function SourcesManagerTab({
 
   const handleResumeUpload = async (file: File | null) => {
     if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setErrorMsg("Resume PDF exceeds the maximum allowed size of 15 MB.");
+      return;
+    }
     setUploadingResume(true);
     setErrorMsg(null);
     setInfoMsg(null);
     try {
       const form = new FormData();
       form.append("file", file);
-      const resp = await fetch("/api/backend/candidate/documents/resume", {
+      await apiRequest("/api/backend/candidate/documents/resume", {
         method: "POST",
         body: form,
+        fallbackError: "Resume upload failed.",
       });
-      if (!resp.ok) {
-        const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || "Resume upload failed.");
-      }
       setInfoMsg("Resume queued for structured extraction and indexing.");
       await onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Resume upload failed.");
+      setErrorMsg(getErrorMessage(err, "Resume upload failed."));
     } finally {
       setUploadingResume(false);
     }
@@ -129,19 +131,11 @@ export function SourcesManagerTab({
       }
       form.append("file", pdfFile);
 
-      const resp = await fetch("/api/backend/candidate/documents/pdf", {
+      await apiRequest("/api/backend/candidate/documents/pdf", {
         method: "POST",
         body: form,
+        fallbackError: "PDF upload failed.",
       });
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => null)) as {
-          detail?: string | Array<{ msg?: string }>;
-        } | null;
-        const detailMsg = Array.isArray(body?.detail)
-          ? body.detail.map((item) => item?.msg).filter(Boolean).join(", ")
-          : body?.detail;
-        throw new Error(detailMsg || `PDF upload failed (${resp.status}).`);
-      }
       setPdfTitle("");
       setLinkedProject("");
       setPdfFile(null);
@@ -151,7 +145,7 @@ export function SourcesManagerTab({
       setInfoMsg(`"${effectiveTitle}" queued for parsing and indexing.`);
       await onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "PDF upload failed.");
+      setErrorMsg(getErrorMessage(err, "PDF upload failed."));
     } finally {
       setUploadingPdf(false);
     }
@@ -162,15 +156,12 @@ export function SourcesManagerTab({
     setLoadingRepos(true);
     setErrorMsg(null);
     try {
-      const resp = await fetch("/api/backend/candidate/github/repos");
-      if (!resp.ok) {
-        const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || "Failed to fetch GitHub repositories.");
-      }
-      const list = (await resp.json()) as GitHubRepoItem[];
+      const list = await fetchJson<GitHubRepoItem[]>("/api/backend/candidate/github/repos", {
+        fallbackError: "Failed to fetch GitHub repositories.",
+      });
       setRepos(list);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Unable to load repositories.");
+      setErrorMsg(getErrorMessage(err, "Unable to load repositories."));
     } finally {
       setLoadingRepos(false);
     }
@@ -182,40 +173,41 @@ export function SourcesManagerTab({
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      const resp = await fetch("/api/backend/candidate/github/sync", {
+      const resData = await fetchJson<{
+        queued_documents: unknown[];
+        skipped_repos: string[];
+      }>("/api/backend/candidate/github/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ repos: repoNames, force }),
+        fallbackError: "GitHub sync failed.",
       });
-      if (!resp.ok) {
-        const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || "GitHub sync failed.");
-      }
-      const resData = await resp.json();
       setInfoMsg(
         `Queued ${resData.queued_documents.length} repo(s), skipped ${resData.skipped_repos.length} unchanged.`,
       );
       setRepoModalOpen(false);
       await onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "GitHub sync failed.");
+      setErrorMsg(getErrorMessage(err, "GitHub sync failed."));
     } finally {
       setSyncingRepos(false);
     }
   };
 
   const handleDeleteDoc = async (docId: string) => {
+    if (deletingDocId) return;
+    setDeletingDocId(docId);
     setErrorMsg(null);
     try {
-      const resp = await fetch(`/api/backend/candidate/documents/${docId}`, {
+      await apiRequest(`/api/backend/candidate/documents/${docId}`, {
         method: "DELETE",
+        fallbackError: "Failed to delete document.",
       });
-      if (!resp.ok) {
-        throw new Error("Failed to delete document.");
-      }
       await onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Delete failed.");
+      setErrorMsg(getErrorMessage(err, "Delete failed."));
+    } finally {
+      setDeletingDocId(null);
     }
   };
 
@@ -499,11 +491,20 @@ export function SourcesManagerTab({
                         )}
                         <button
                           type="button"
+                          disabled={deletingDocId === doc.id}
                           onClick={() => void handleDeleteDoc(doc.id)}
+<<<<<<< HEAD
                           className="rounded-lg p-1.5 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
+=======
+                          className="rounded-md p-1.5 text-ledger-muted hover:bg-ledger-error-bg hover:text-ledger-error disabled:opacity-50"
+>>>>>>> cleaning
                           aria-label={`Delete ${doc.title}`}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          {deletingDocId === doc.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-4 w-4" />
+                          )}
                         </button>
                       </div>
                     </td>
