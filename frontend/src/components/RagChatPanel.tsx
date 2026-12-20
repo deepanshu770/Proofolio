@@ -171,17 +171,15 @@ export function RagChatPanel({
         const validButtons = keys
           .filter((key) => Boolean(citations[key]))
           .map((key, kIdx) => (
-            <span key={`${key}-${idx}-${kIdx}`}>
-              <button
-                type="button"
-                onClick={() => onInspectCitation(key, citations[key])}
-                className="my-0.5 inline-flex items-center rounded border border-ledger-gold-ink/30 bg-ledger-gold/40 px-1.5 py-0.5 font-mono text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold"
-                title={citations[key].section_label}
-              >
-                [{key}]
-              </button>
-              <br />
-            </span>
+            <button
+              key={`${key}-${idx}-${kIdx}`}
+              type="button"
+              onClick={() => onInspectCitation(key, citations[key])}
+              className="mx-0.5 inline-flex items-center rounded-md border border-[var(--accent-ochre)]/40 bg-[var(--accent-gold)]/25 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink)] transition hover:bg-[var(--accent-gold)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
+              title={citations[key].section_label}
+            >
+              [{key}]
+            </button>
           ));
         if (validButtons.length > 0) {
           return <span key={`grp-${idx}`}>{validButtons}</span>;
@@ -192,26 +190,35 @@ export function RagChatPanel({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden rounded-lg border border-ledger-ink/12 bg-ledger-surface">
-      <div className="border-b border-ledger-ink/10 bg-ledger-low p-4">
-        <div className="flex items-center justify-between">
+    <div className="flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--rule)] bg-[var(--card)]">
+      <div className="border-b border-[var(--rule)] bg-[var(--surface-low)] px-5 py-4">
+        <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-ledger-ink">{title}</h2>
-            <p className="mt-0.5 text-xs text-ledger-muted">{subtitle}</p>
+            <h2 className="font-serif text-xl font-normal leading-tight tracking-[-0.015em] text-[var(--ink)]">
+              {title}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--soft)]">{subtitle}</p>
           </div>
-          <Sparkles className="h-4 w-4 text-ledger-gold-ink" />
+          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--rule)] bg-[var(--card)] text-[var(--accent-gold-ink)]">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
         </div>
 
-        <div className="mt-3 flex flex-wrap gap-1.5">
+        <div
+          role="group"
+          aria-label="Evidence scope"
+          className="mt-3.5 flex flex-wrap gap-1.5"
+        >
           {SCOPE_OPTIONS.map((opt) => (
             <button
               key={opt.value}
               type="button"
+              aria-pressed={scope === opt.value}
               onClick={() => setScope(opt.value)}
-              className={`rounded-full px-2.5 py-1 font-mono text-[11px] font-medium transition ${
+              className={`rounded-full px-3 py-1 font-mono text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
                 scope === opt.value
-                  ? "border border-ledger-ink/20 bg-ledger-gold text-ledger-ink"
-                  : "border border-ledger-ink/12 bg-ledger-surface text-ledger-muted hover:bg-ledger-mid hover:text-ledger-ink"
+                  ? "border border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]"
+                  : "border border-[var(--rule)] bg-[var(--card)] text-[var(--soft)] hover:border-[var(--ink)]/35 hover:text-[var(--ink)]"
               }`}
             >
               {opt.label}
@@ -220,10 +227,10 @@ export function RagChatPanel({
         </div>
       </div>
 
-      <div className="min-h-[320px] max-h-[540px] flex-1 space-y-4 overflow-y-auto p-4">
+      <div className="min-h-[320px] max-h-[540px] flex-1 space-y-4 overflow-y-auto p-5">
         {messages.length === 0 ? (
           <div className="space-y-3">
-            <p className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
               Suggested Evidence Queries
             </p>
             <div className="flex flex-col gap-2">
@@ -232,7 +239,7 @@ export function RagChatPanel({
                   key={prompt}
                   type="button"
                   onClick={() => void sendQuery(prompt)}
-                  className="rounded-lg border border-ledger-ink/12 bg-ledger-canvas px-3 py-2.5 text-left text-xs font-medium text-ledger-ink transition hover:border-ledger-ink/25 hover:bg-ledger-low"
+                  className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3.5 py-2.5 text-left text-xs font-medium leading-relaxed text-[var(--ink)] transition hover:border-[var(--accent-ochre)]/60 hover:bg-[var(--surface-low)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
                 >
                   {prompt}
                 </button>
@@ -243,10 +250,10 @@ export function RagChatPanel({
           messages.map((msg) => (
             <div
               key={msg.id}
-              className={`rounded-lg p-3.5 text-sm leading-relaxed ${
+              className={`text-sm leading-relaxed ${
                 msg.role === "user"
-                  ? "ml-6 bg-ledger-ink text-ledger-canvas"
-                  : "mr-2 border border-ledger-ink/12 bg-ledger-canvas text-ledger-ink"
+                  ? "ml-6 rounded-2xl rounded-tr-sm bg-[var(--ink)] px-4 py-3 text-[var(--paper)]"
+                  : "mr-2 rounded-2xl rounded-tl-sm border border-[var(--rule)] bg-[var(--paper)] px-4 py-3.5 text-[var(--ink)]"
               }`}
             >
               {msg.role === "user" ? (
@@ -257,21 +264,21 @@ export function RagChatPanel({
                     {msg.content ? (
                       renderCitedText(msg.content, msg.citations)
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 font-mono text-xs text-ledger-muted">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--soft)]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                         Retrieving evidence...
                       </span>
                     )}
                   </div>
                   {msg.meta && (
-                    <div className="mt-2.5 flex items-center gap-2 border-t border-ledger-ink/10 pt-2 font-mono text-[11px] tabular-nums text-ledger-muted">
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--rule)] pt-2 font-mono text-[11px] tabular-nums text-[var(--quiet)]">
                       <span>{msg.meta.latencyMs}ms</span>
-                      <span>•</span>
+                      <span aria-hidden="true">&middot;</span>
                       <span>{msg.meta.cacheHit ? "Cached" : "Live RAG"}</span>
                       {!msg.meta.answered && (
                         <>
-                          <span>•</span>
-                          <span className="text-ledger-warn">No verified evidence</span>
+                          <span aria-hidden="true">&middot;</span>
+                          <span className="text-[var(--warn-ink)]">No verified evidence</span>
                         </>
                       )}
                     </div>
@@ -284,7 +291,10 @@ export function RagChatPanel({
       </div>
 
       {errorMsg && (
-        <div className="border-t border-ledger-error/25 bg-ledger-error-bg px-4 py-2 text-xs text-ledger-error-ink">
+        <div
+          role="alert"
+          className="border-t border-[var(--error-ink)]/25 bg-[var(--error-bg)] px-5 py-2.5 text-xs text-[var(--error-ink)]"
+        >
           {errorMsg}
         </div>
       )}
@@ -294,7 +304,7 @@ export function RagChatPanel({
           e.preventDefault();
           void sendQuery(input);
         }}
-        className="flex items-center gap-2 border-t border-ledger-ink/10 bg-ledger-low/60 p-3"
+        className="flex items-center gap-2 border-t border-[var(--rule)] bg-[var(--surface-low)] p-3.5"
       >
         <input
           type="text"
@@ -302,15 +312,19 @@ export function RagChatPanel({
           onChange={(e) => setInput(e.target.value)}
           placeholder="Ask about systems, commits, or papers..."
           disabled={isStreaming}
-          className="flex-1 rounded-lg border border-ledger-ink/20 bg-ledger-surface px-3 py-2 text-sm text-ledger-ink placeholder:text-ledger-muted/70 focus:outline-none focus:ring-2 focus:ring-ledger-gold"
+          className="flex-1 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-4 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--quiet)] focus:border-[var(--accent-ochre)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-ochre)]/40 disabled:opacity-60"
         />
         <button
           type="submit"
           disabled={isStreaming || !input.trim()}
-          className="inline-flex items-center justify-center rounded-lg border border-ledger-ink/15 bg-ledger-gold p-2.5 text-ledger-ink transition hover:bg-ledger-gold-hover disabled:cursor-not-allowed disabled:opacity-50"
+          className="btn-pill-gold h-9 w-9 shrink-0 disabled:cursor-not-allowed disabled:opacity-45"
           aria-label="Send question"
         >
-          {isStreaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+          {isStreaming ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Send className="h-4 w-4" aria-hidden="true" />
+          )}
         </button>
       </form>
     </div>

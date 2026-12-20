@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import {
   BarChart3,
@@ -9,14 +9,10 @@ import {
   FileText,
   Loader2,
   MessageSquareText,
-  ShieldCheck,
   UserCheck,
 } from "lucide-react";
 
-import { InsightsStudioTab } from "@/components/dashboard/InsightsStudioTab";
-import { ProfileEditorTab } from "@/components/dashboard/ProfileEditorTab";
-import { SandboxAnalyticsTab } from "@/components/dashboard/SandboxAnalyticsTab";
-import { SourcesManagerTab } from "@/components/dashboard/SourcesManagerTab";
+import { EditorialHeader } from "@/components/EditorialHeader";
 import type {
   CandidateAnalyticsResponse,
   CandidateMeResponse,
@@ -24,21 +20,66 @@ import type {
   DocumentResponse,
 } from "@/lib/types";
 
-interface DashboardWorkspaceProps {
-  username: string;
+export type DashboardTabId = "profile" | "sources" | "insights" | "sandbox";
+
+function TabLoadingSkeleton({ label }: { label: string }) {
+  return (
+    <div className="flex items-center justify-center rounded-2xl border border-[var(--rule)] bg-[var(--card)] py-20 font-mono text-xs text-[var(--soft)]">
+      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+      {label}
+    </div>
+  );
 }
 
-type TabId = "profile" | "sources" | "insights" | "sandbox";
+const ProfileEditorTab = dynamic(
+  () =>
+    import("@/components/dashboard/ProfileEditorTab").then(
+      (m) => m.ProfileEditorTab,
+    ),
+  { loading: () => <TabLoadingSkeleton label="Loading profile editor..." /> },
+);
 
-const NAV_ITEMS: { id: TabId; label: string; icon: typeof UserCheck }[] = [
+const SourcesManagerTab = dynamic(
+  () =>
+    import("@/components/dashboard/SourcesManagerTab").then(
+      (m) => m.SourcesManagerTab,
+    ),
+  { loading: () => <TabLoadingSkeleton label="Loading knowledge sources..." /> },
+);
+
+const InsightsStudioTab = dynamic(
+  () =>
+    import("@/components/dashboard/InsightsStudioTab").then(
+      (m) => m.InsightsStudioTab,
+    ),
+  { loading: () => <TabLoadingSkeleton label="Loading career insights..." /> },
+);
+
+const SandboxAnalyticsTab = dynamic(
+  () =>
+    import("@/components/dashboard/SandboxAnalyticsTab").then(
+      (m) => m.SandboxAnalyticsTab,
+    ),
+  { loading: () => <TabLoadingSkeleton label="Loading sandbox & analytics..." /> },
+);
+
+interface DashboardWorkspaceProps {
+  username: string;
+  initialTab?: DashboardTabId;
+}
+
+const NAV_ITEMS: { id: DashboardTabId; label: string; icon: typeof UserCheck }[] = [
   { id: "profile", label: "Profile & Publish", icon: UserCheck },
   { id: "sources", label: "Knowledge Sources", icon: Database },
   { id: "insights", label: "Career Insights", icon: MessageSquareText },
   { id: "sandbox", label: "Sandbox & Analytics", icon: BarChart3 },
 ];
 
-export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<TabId>("profile");
+export function DashboardWorkspace({
+  username,
+  initialTab = "profile",
+}: DashboardWorkspaceProps) {
+  const [activeTab, setActiveTab] = useState<DashboardTabId>(initialTab);
   const [me, setMe] = useState<CandidateMeResponse | null>(null);
   const [documents, setDocuments] = useState<DocumentResponse[]>([]);
   const [insights, setInsights] = useState<CareerInsightResponse[]>([]);
@@ -46,13 +87,12 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadAll = useCallback(async () => {
+  const loadCore = useCallback(async () => {
     try {
-      const [meRes, docsRes, insRes, anaRes] = await Promise.all([
+      const [meRes, docsRes, insRes] = await Promise.all([
         fetch("/api/backend/candidate/me", { cache: "no-store" }),
         fetch("/api/backend/candidate/documents", { cache: "no-store" }),
         fetch("/api/backend/candidate/insights", { cache: "no-store" }),
-        fetch("/api/backend/candidate/analytics", { cache: "no-store" }),
       ]);
       if (!meRes.ok) {
         throw new Error(`Unable to load candidate profile (${meRes.status})`);
@@ -60,7 +100,6 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
       setMe((await meRes.json()) as CandidateMeResponse);
       if (docsRes.ok) setDocuments((await docsRes.json()) as DocumentResponse[]);
       if (insRes.ok) setInsights((await insRes.json()) as CareerInsightResponse[]);
-      if (anaRes.ok) setAnalytics((await anaRes.json()) as CandidateAnalyticsResponse);
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load dashboard data.");
@@ -69,111 +108,146 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
     }
   }, []);
 
+  const loadAnalytics = useCallback(async () => {
+    try {
+      const anaRes = await fetch("/api/backend/candidate/analytics", { cache: "no-store" });
+      if (anaRes.ok) {
+        setAnalytics((await anaRes.json()) as CandidateAnalyticsResponse);
+      }
+    } catch {
+      // ignore non-critical analytics refresh error
+    }
+  }, []);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadAll();
+      void loadCore();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadAll]);
+  }, [loadCore]);
+
+  useEffect(() => {
+    if (activeTab !== "sandbox") return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void loadAnalytics();
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeTab, loadAnalytics]);
 
   // Poll while any document is queued or parsing
   useEffect(() => {
     const hasPending = documents.some((d) => d.status === "queued" || d.status === "parsing");
     if (!hasPending) return;
     const timer = setInterval(() => {
-      void loadAll();
+      void loadCore();
     }, 2500);
     return () => clearInterval(timer);
-  }, [documents, loadAll]);
+  }, [documents, loadCore]);
+
+  const handleSelectTab = (tabId: DashboardTabId) => {
+    setActiveTab(tabId);
+    const targetPath = tabId === "profile" ? "/dashboard" : `/dashboard/${tabId}`;
+    if (typeof window !== "undefined" && window.location.pathname !== targetPath) {
+      window.history.replaceState(null, "", targetPath);
+    }
+  };
 
   const projectNames = (me?.profile_json?.projects ?? [])
     .map((p) => p.name)
     .filter(Boolean);
 
+  const headerRightSlot = me ? (
+    <>
+      <span
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium ${
+          me.is_published
+            ? "border-[color-mix(in_srgb,var(--verified-ink)_25%,transparent)] bg-[var(--verified-bg)] text-[var(--verified-ink)]"
+            : "border-[var(--rule)] bg-[var(--surface-low)] text-[var(--soft)]"
+        }`}
+      >
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${
+            me.is_published ? "bg-[var(--verified-ink)]" : "bg-[var(--soft)]"
+          }`}
+          aria-hidden="true"
+        />
+        {me.is_published ? "Published" : "Draft"}
+      </span>
+      <span className="hidden rounded-full border border-[var(--rule)] bg-[var(--surface-low)] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--soft)] sm:inline-flex">
+        index v{me.index_version}
+      </span>
+      <a
+        href={`/u/${me.slug}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="btn-pill-line max-w-[140px] px-3 py-1.5 font-mono text-[11px] sm:max-w-[220px]"
+      >
+        <span className="truncate">/u/{me.slug}</span>
+        <ExternalLink className="h-3 w-3 shrink-0" />
+      </a>
+    </>
+  ) : null;
+
+  const mobileTabBar = (
+    <div
+      role="tablist"
+      aria-label="Dashboard sections"
+      className="flex gap-1.5 overflow-x-auto py-2 lg:hidden"
+    >
+      {NAV_ITEMS.map((tab) => {
+        const Icon = tab.icon;
+        const isActive = activeTab === tab.id;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            onClick={() => handleSelectTab(tab.id)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
+              isActive
+                ? "bg-[color-mix(in_srgb,var(--accent-gold)_25%,transparent)] text-[var(--ink)] ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent-ochre)_40%,transparent)]"
+                : "text-[var(--soft)] hover:bg-[var(--surface-low)] hover:text-[var(--ink)]"
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {tab.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
-    <div className="min-h-screen bg-ledger-canvas text-ledger-ink">
-      {/* Slim Top Mobile/Header Bar */}
-      <header className="sticky top-0 z-30 border-b border-ledger-ink/10 bg-ledger-surface/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-ledger-ink"
-            >
-              <span className="flex h-6 w-6 items-center justify-center rounded border border-ledger-ink/15 bg-ledger-gold text-ledger-ink">
-                <ShieldCheck className="h-3.5 w-3.5" />
-              </span>
-              ProofFolio
-            </Link>
-            <span className="text-ledger-outline">/</span>
-            <span className="font-mono text-xs text-ledger-muted">
-              @{me?.github_username || username}
-            </span>
-          </div>
+    <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)]">
+      <EditorialHeader
+        maxWidth="workspace"
+        breadcrumb={
+          <span className="font-mono text-xs text-[var(--soft)]">
+            @{me?.github_username || username}
+          </span>
+        }
+        rightSlot={headerRightSlot}
+        subBar={mobileTabBar}
+      />
 
-          {me && (
-            <div className="flex items-center gap-3 text-xs">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                  me.is_published
-                    ? "border-ledger-ink/15 bg-ledger-verified text-ledger-verified-ink"
-                    : "border-ledger-ink/12 bg-ledger-low text-ledger-muted"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    me.is_published ? "bg-ledger-verified-ink" : "bg-ledger-muted"
-                  }`}
-                />
-                {me.is_published ? "Published" : "Draft"}
-              </span>
-              <span className="rounded border border-ledger-ink/10 bg-ledger-low px-2 py-0.5 font-mono text-[11px] tabular-nums text-ledger-muted">
-                index v{me.index_version}
-              </span>
-              <a
-                href={`/u/${me.slug}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-ledger-ink/15 bg-ledger-surface px-2.5 py-1 font-mono text-xs font-medium text-ledger-ink transition hover:bg-ledger-low"
-              >
-                /u/{me.slug}
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
-          )}
-        </div>
-
-        {/* Mobile Tab Switcher */}
-        <div className="flex gap-1 overflow-x-auto border-t border-ledger-ink/8 px-6 py-2 lg:hidden">
-          {NAV_ITEMS.map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                  activeTab === tab.id
-                    ? "bg-ledger-gold text-ledger-ink"
-                    : "text-ledger-muted hover:bg-ledger-low hover:text-ledger-ink"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </header>
-
-      <div className="mx-auto grid max-w-7xl gap-8 px-6 py-8 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start">
+      <div className="mx-auto grid max-w-7xl gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[250px_minmax(0,1fr)] lg:items-start">
         {/* Desktop Left Navigation Rail */}
         <aside className="hidden lg:sticky lg:top-20 lg:flex lg:flex-col lg:gap-4">
-          <nav className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-2">
-            <div className="px-2.5 py-1.5 font-mono text-[10px] font-medium uppercase tracking-wider text-ledger-muted">
+          <nav
+            aria-label="Candidate Studio"
+            className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-2.5"
+          >
+            <div className="px-3 py-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--soft)]">
               Candidate Studio
             </div>
-            <div className="mt-1 space-y-1">
+            <div className="mt-0.5 space-y-1">
               {NAV_ITEMS.map((tab) => {
                 const Icon = tab.icon;
                 const isActive = activeTab === tab.id;
@@ -181,15 +255,26 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold transition ${
+                    aria-current={isActive ? "page" : undefined}
+                    onClick={() => handleSelectTab(tab.id)}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
                       isActive
-                        ? "bg-ledger-gold text-ledger-ink"
-                        : "text-ledger-muted hover:bg-ledger-low hover:text-ledger-ink"
+                        ? "bg-[color-mix(in_srgb,var(--accent-gold)_25%,transparent)] font-semibold text-[var(--ink)] ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent-ochre)_35%,transparent)]"
+                        : "font-medium text-[var(--soft)] hover:bg-[var(--surface-low)] hover:text-[var(--ink)]"
                     }`}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{tab.label}</span>
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        isActive ? "text-[var(--accent-gold-ink)]" : ""
+                      }`}
+                    />
+                    <span className="truncate">{tab.label}</span>
+                    {isActive ? (
+                      <span
+                        className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-ochre)]"
+                        aria-hidden="true"
+                      />
+                    ) : null}
                   </button>
                 );
               })}
@@ -197,33 +282,35 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
           </nav>
 
           {me && (
-            <div className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-4">
-              <div className="font-mono text-[10px] font-medium uppercase tracking-wider text-ledger-muted">
+            <div className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-4">
+              <div className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--soft)]">
                 Live Portfolio Endpoint
               </div>
-              <div className="mt-1.5 truncate font-mono text-xs font-semibold text-ledger-ink">
+              <div className="mt-2 truncate font-mono text-xs font-medium text-[var(--ink)]">
                 /u/{me.slug}
               </div>
-              <div className="mt-2 flex items-center justify-between text-[11px] text-ledger-muted">
-                <span>Indexed Docs</span>
-                <span className="font-mono font-semibold tabular-nums text-ledger-ink">
-                  {documents.length}
-                </span>
-              </div>
-              <div className="mt-1 flex items-center justify-between text-[11px] text-ledger-muted">
-                <span>Career Insights</span>
-                <span className="font-mono font-semibold tabular-nums text-ledger-ink">
-                  {insights.length}
-                </span>
+              <div className="mt-3 space-y-2 border-t border-[var(--rule)] pt-3">
+                <div className="flex items-center justify-between text-xs text-[var(--soft)]">
+                  <span>Indexed Docs</span>
+                  <span className="font-mono font-medium tabular-nums text-[var(--ink)]">
+                    {documents.length}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-[var(--soft)]">
+                  <span>Career Insights</span>
+                  <span className="font-mono font-medium tabular-nums text-[var(--ink)]">
+                    {insights.length}
+                  </span>
+                </div>
               </div>
               <a
                 href={`/u/${me.slug}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-ledger-ink/15 bg-ledger-low px-3 py-1.5 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-mid"
+                className="btn-pill-line mt-4 w-full px-3.5 py-2 text-xs"
               >
                 Open Public Portfolio
-                <ExternalLink className="h-3 w-3" />
+                <ExternalLink className="h-3 w-3 shrink-0" />
               </a>
             </div>
           )}
@@ -232,12 +319,12 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
         {/* Main Workspace */}
         <main className="min-w-0">
           {loading ? (
-            <div className="flex items-center justify-center rounded-lg border border-ledger-ink/12 bg-ledger-surface py-20 font-mono text-xs text-ledger-muted">
+            <div className="flex items-center justify-center rounded-2xl border border-[var(--rule)] bg-[var(--card)] py-20 font-mono text-xs text-[var(--soft)]">
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Loading your workspace...
             </div>
           ) : errorMsg || !me ? (
-            <div className="rounded-lg border border-ledger-error/25 bg-ledger-error-bg p-6 text-sm text-ledger-error-ink">
+            <div className="rounded-2xl border border-[color-mix(in_srgb,var(--error-ink)_25%,transparent)] bg-[var(--error-bg)] p-6 text-sm text-[var(--error-ink)]">
               <FileText className="mb-2 h-5 w-5" />
               {errorMsg || "Unable to load workspace."}
             </div>
@@ -250,11 +337,11 @@ export function DashboardWorkspace({ username }: DashboardWorkspaceProps) {
                 <SourcesManagerTab
                   documents={documents}
                   projectNames={projectNames}
-                  onRefresh={loadAll}
+                  onRefresh={loadCore}
                 />
               )}
               {activeTab === "insights" && (
-                <InsightsStudioTab insights={insights} onRefresh={loadAll} />
+                <InsightsStudioTab insights={insights} onRefresh={loadCore} />
               )}
               {activeTab === "sandbox" && <SandboxAnalyticsTab analytics={analytics} />}
             </>

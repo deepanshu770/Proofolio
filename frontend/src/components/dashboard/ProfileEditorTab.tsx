@@ -26,10 +26,13 @@ function emptyPortfolio(username: string): CandidatePortfolioSchema {
 }
 
 const INPUT_CLASS =
-  "mt-1 w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-3 py-2 text-sm text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold";
+  "mt-1.5 w-full rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3.5 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--soft)]/65 transition-colors focus:border-[var(--ink)] focus:outline-none";
 
 const COMPACT_INPUT_CLASS =
-  "rounded-lg border border-ledger-ink/20 bg-ledger-surface px-2.5 py-1.5 text-sm text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold";
+  "rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--soft)]/65 transition-colors focus:border-[var(--ink)] focus:outline-none";
+
+const LABEL_CLASS =
+  "block font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--soft)]";
 
 export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
   const initial = { ...emptyPortfolio(me.github_username), ...me.profile_json };
@@ -82,41 +85,42 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
   return (
     <div className="space-y-6">
       {/* Publish & URL Bar */}
-      <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
+      <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-4">
             <div>
-              <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+              <label htmlFor="portfolio-slug" className={LABEL_CLASS}>
                 Public Portfolio Slug
               </label>
-              <div className="mt-1 flex items-center rounded-lg border border-ledger-ink/20 bg-ledger-canvas px-3 py-1.5 text-sm">
-                <span className="font-mono text-ledger-muted">/u/</span>
+              <div className="mt-1.5 flex items-center rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3.5 py-2 text-sm transition-colors focus-within:border-[var(--ink)]">
+                <span className="font-mono text-[var(--soft)]">/u/</span>
                 <input
+                  id="portfolio-slug"
                   type="text"
                   value={slug}
                   onChange={(e) => setSlug(e.target.value)}
-                  className="ml-0.5 bg-transparent font-mono text-ledger-ink focus:outline-none"
+                  className="ml-0.5 bg-transparent font-mono text-[var(--ink)] placeholder:text-[var(--soft)]/65 focus:outline-none"
                 />
               </div>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-3 py-2 text-xs font-semibold text-ledger-ink">
+            <label className="inline-flex cursor-pointer items-center gap-2.5 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-4 py-2 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--surface-low)]">
               <input
                 type="checkbox"
                 checked={isPublished}
                 onChange={(e) => setIsPublished(e.target.checked)}
-                className="h-4 w-4 rounded border-ledger-outline accent-ledger-gold"
+                className="h-4 w-4 rounded border-[var(--rule)] accent-[var(--accent-ochre)]"
               />
               Published (Publicly accessible)
             </label>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <a
               href={`/u/${me.slug}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3.5 py-2 font-mono text-xs font-medium text-ledger-ink hover:bg-ledger-low"
+              className="btn-pill-line px-4 py-2.5 font-mono text-xs"
             >
               Open /u/{me.slug}
               <ExternalLink className="h-3.5 w-3.5" />
@@ -125,27 +129,44 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
               type="button"
               onClick={() => void handleSave()}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink hover:bg-ledger-gold-hover disabled:opacity-50"
+              className="btn-pill-gold px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
               Save Changes
             </button>
           </div>
         </div>
 
-        {message && <p className="mt-3 font-mono text-xs font-medium text-ledger-verified-ink">{message}</p>}
-        {errorMsg && <p className="mt-3 font-mono text-xs font-medium text-ledger-error">{errorMsg}</p>}
+        {message && (
+          <p className="mt-3 font-mono text-xs font-medium text-[var(--verified-ink)]">{message}</p>
+        )}
+        {errorMsg && (
+          <p className="mt-3 font-mono text-xs font-medium text-[var(--error-ink)]">{errorMsg}</p>
+        )}
       </section>
 
       {/* Core Identity */}
-      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
-        <h2 className="text-sm font-semibold text-ledger-ink">Identity & Summary</h2>
+      <section className="space-y-5 rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+        <div className="border-b border-[var(--rule)] pb-3">
+          <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+            Identity &amp; Summary
+          </h2>
+          <p className="mt-1 text-xs text-[var(--soft)]">
+            Structured biography and primary links rendered on your public portfolio.
+          </p>
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label htmlFor="profile-full-name" className={LABEL_CLASS}>
               Full Name
             </label>
             <input
+              id="profile-full-name"
               type="text"
               value={profile.full_name}
               onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
@@ -153,10 +174,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
             />
           </div>
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label htmlFor="profile-location" className={LABEL_CLASS}>
               Location
             </label>
             <input
+              id="profile-location"
               type="text"
               value={profile.location ?? ""}
               onChange={(e) => setProfile({ ...profile, location: e.target.value })}
@@ -166,10 +188,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         <div>
-          <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+          <label htmlFor="profile-headline" className={LABEL_CLASS}>
             Headline
           </label>
           <input
+            id="profile-headline"
             type="text"
             value={profile.headline}
             onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
@@ -179,10 +202,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         <div>
-          <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+          <label htmlFor="profile-summary" className={LABEL_CLASS}>
             Summary
           </label>
           <textarea
+            id="profile-summary"
             rows={3}
             value={profile.summary}
             onChange={(e) => setProfile({ ...profile, summary: e.target.value })}
@@ -192,10 +216,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label htmlFor="profile-github" className={LABEL_CLASS}>
               GitHub URL
             </label>
             <input
+              id="profile-github"
               type="url"
               value={profile.links.github_url ?? ""}
               onChange={(e) =>
@@ -205,10 +230,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
             />
           </div>
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label htmlFor="profile-linkedin" className={LABEL_CLASS}>
               LinkedIn URL
             </label>
             <input
+              id="profile-linkedin"
               type="url"
               value={profile.links.linkedin_url ?? ""}
               onChange={(e) =>
@@ -221,10 +247,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
             />
           </div>
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label htmlFor="profile-website" className={LABEL_CLASS}>
               Website URL
             </label>
             <input
+              id="profile-website"
               type="url"
               value={profile.links.website_url ?? ""}
               onChange={(e) =>
@@ -237,10 +264,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
             />
           </div>
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label htmlFor="profile-email" className={LABEL_CLASS}>
               Contact Email
             </label>
             <input
+              id="profile-email"
               type="email"
               value={profile.links.email ?? ""}
               onChange={(e) =>
@@ -253,9 +281,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
       </section>
 
       {/* Skill Groups */}
-      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-ledger-ink">Skill Groups</h2>
+      <section className="space-y-4 rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--rule)] pb-3">
+          <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+            Skill Groups
+          </h2>
           <button
             type="button"
             onClick={() =>
@@ -264,7 +294,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 skill_groups: [...profile.skill_groups, { domain: "", skills: [] }],
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-2.5 py-1 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
+            className="btn-pill-line px-3.5 py-1.5 text-xs"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Group
@@ -272,7 +302,10 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         {profile.skill_groups.map((grp, idx) => (
-          <div key={idx} className="grid gap-3 rounded-lg border border-ledger-ink/10 bg-ledger-canvas p-3 sm:grid-cols-[200px_1fr_auto]">
+          <div
+            key={idx}
+            className="grid gap-3 rounded-xl border border-[var(--rule)] bg-[var(--surface-low)] p-3.5 sm:grid-cols-[200px_1fr_auto]"
+          >
             <input
               type="text"
               placeholder="Domain (e.g., Backend)"
@@ -309,7 +342,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                   skill_groups: profile.skill_groups.filter((_, i) => i !== idx),
                 })
               }
-              className="p-1.5 text-ledger-muted hover:text-ledger-error"
+              className="rounded-lg p-2 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
               aria-label="Remove skill group"
             >
               <Trash2 className="h-4 w-4" />
@@ -319,9 +352,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
       </section>
 
       {/* Experience */}
-      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-ledger-ink">Experience</h2>
+      <section className="space-y-4 rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--rule)] pb-3">
+          <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+            Experience
+          </h2>
           <button
             type="button"
             onClick={() =>
@@ -333,7 +368,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 ],
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-2.5 py-1 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
+            className="btn-pill-line px-3.5 py-1.5 text-xs"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Experience
@@ -341,7 +376,10 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         {profile.experience.map((exp, idx) => (
-          <div key={idx} className="space-y-3 rounded-lg border border-ledger-ink/10 bg-ledger-canvas p-4">
+          <div
+            key={idx}
+            className="space-y-3 rounded-xl border border-[var(--rule)] bg-[var(--surface-low)] p-4"
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="grid flex-1 gap-3 sm:grid-cols-3">
                 <input
@@ -386,7 +424,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     experience: profile.experience.filter((_, i) => i !== idx),
                   })
                 }
-                className="p-1.5 text-ledger-muted hover:text-ledger-error"
+                className="rounded-lg p-2 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
                 aria-label="Remove experience"
               >
                 <Trash2 className="h-4 w-4" />
@@ -431,9 +469,11 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
       </section>
 
       {/* Projects */}
-      <section className="space-y-4 rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-ledger-ink">Projects</h2>
+      <section className="space-y-4 rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--rule)] pb-3">
+          <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+            Projects
+          </h2>
           <button
             type="button"
             onClick={() =>
@@ -445,7 +485,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                 ],
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-ledger-ink/15 bg-ledger-canvas px-2.5 py-1 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
+            className="btn-pill-line px-3.5 py-1.5 text-xs"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Project
@@ -453,7 +493,10 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
         </div>
 
         {profile.projects.map((proj, idx) => (
-          <div key={idx} className="space-y-3 rounded-lg border border-ledger-ink/10 bg-ledger-canvas p-4">
+          <div
+            key={idx}
+            className="space-y-3 rounded-xl border border-[var(--rule)] bg-[var(--surface-low)] p-4"
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="grid flex-1 gap-3 sm:grid-cols-2">
                 <input
@@ -487,7 +530,7 @@ export function ProfileEditorTab({ me, onUpdated }: ProfileEditorTabProps) {
                     projects: profile.projects.filter((_, i) => i !== idx),
                   })
                 }
-                className="p-1.5 text-ledger-muted hover:text-ledger-error"
+                className="rounded-lg p-2 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
                 aria-label="Remove project"
               >
                 <Trash2 className="h-4 w-4" />

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
+import { EditorialFooter } from "@/components/EditorialFooter";
+import { PortfolioContent } from "@/components/PortfolioContent";
 import { RecruiterPortfolioWorkspace } from "@/components/RecruiterPortfolioWorkspace";
 import type { PublicPortfolioResponse } from "@/lib/types";
 
@@ -82,5 +84,11 @@ export default async function PublicPortfolioPage(props: {
     notFound();
   }
 
-  return <RecruiterPortfolioWorkspace portfolio={portfolio} />;
+  return (
+    <RecruiterPortfolioWorkspace
+      portfolio={portfolio}
+      portfolioContent={<PortfolioContent portfolio={portfolio} />}
+      footer={<EditorialFooter />}
+    />
+  );
 }

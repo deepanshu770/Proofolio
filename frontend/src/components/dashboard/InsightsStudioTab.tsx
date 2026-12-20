@@ -38,6 +38,9 @@ const GUIDED_PROMPTS = [
   },
 ] as const;
 
+const FIELD_CLASS =
+  "mt-1.5 w-full rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3.5 py-2.5 text-sm text-[var(--ink)] placeholder:text-[var(--soft)]/65 transition-colors focus:border-[var(--ink)] focus:outline-none";
+
 export function InsightsStudioTab({ insights, onRefresh }: InsightsStudioTabProps) {
   const [category, setCategory] = useState<string>("hardest_problem");
   const [questionPrompt, setQuestionPrompt] = useState<string>(GUIDED_PROMPTS[0].prompt);
@@ -89,91 +92,114 @@ export function InsightsStudioTab({ insights, onRefresh }: InsightsStudioTabProp
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
-        <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+      <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+        <div className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--soft)]">
           Guided Knowledge Capture
         </div>
-        <h2 className="mt-1 text-base font-semibold text-ledger-ink">Career Insights Studio</h2>
-        <p className="mt-1 text-xs leading-relaxed text-ledger-muted">
+        <h2 className="mt-1.5 font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+          Career Insights Studio
+        </h2>
+        <p className="mt-1.5 text-xs leading-relaxed text-[var(--soft)]">
           Add high-signal answers recruiters ask beyond your resume. Each insight is sanitized,
           embedded, and indexed immediately for RAG chat.
         </p>
 
-        <div className="mt-4 flex flex-wrap gap-2">
-          {GUIDED_PROMPTS.map((tpl) => (
-            <button
-              key={tpl.category}
-              type="button"
-              onClick={() => selectTemplate(tpl)}
-              className={`rounded-full px-3 py-1 font-mono text-xs font-medium transition ${
-                category === tpl.category
-                  ? "border border-ledger-ink/20 bg-ledger-gold text-ledger-ink"
-                  : "border border-ledger-ink/12 bg-ledger-canvas text-ledger-muted hover:bg-ledger-low hover:text-ledger-ink"
-              }`}
-            >
-              {tpl.label}
-            </button>
-          ))}
+        <div className="mt-5 flex flex-wrap gap-2">
+          {GUIDED_PROMPTS.map((tpl) => {
+            const isSelected = category === tpl.category;
+            return (
+              <button
+                key={tpl.category}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => selectTemplate(tpl)}
+                className={`rounded-full px-3.5 py-1.5 font-mono text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
+                  isSelected
+                    ? "bg-[var(--ink)] text-[var(--paper)]"
+                    : "border border-[var(--rule)] bg-[var(--paper)] text-[var(--soft)] hover:border-[color-mix(in_srgb,var(--ink)_32%,transparent)] hover:text-[var(--ink)]"
+                }`}
+              >
+                {tpl.label}
+              </button>
+            );
+          })}
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3">
+        <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label
+              htmlFor="insight-question-prompt"
+              className="block font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--soft)]"
+            >
               Question Prompt
             </label>
             <input
+              id="insight-question-prompt"
               type="text"
               required
               placeholder="Question prompt"
               value={questionPrompt}
               onChange={(e) => setQuestionPrompt(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-3 py-2 text-sm text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold"
+              className={FIELD_CLASS}
             />
           </div>
           <div>
-            <label className="block font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <label
+              htmlFor="insight-answer-text"
+              className="block font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--soft)]"
+            >
               Grounded Evidence Answer
             </label>
             <textarea
+              id="insight-answer-text"
               rows={4}
               required
               placeholder="Write a concise, concrete answer with metrics and architectural reasoning..."
               value={answerText}
               onChange={(e) => setAnswerText(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-3 py-2 text-sm text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold"
+              className={FIELD_CLASS}
             />
           </div>
-          {errorMsg && <p className="font-mono text-xs text-ledger-error">{errorMsg}</p>}
+          {errorMsg && (
+            <p className="font-mono text-xs font-medium text-[var(--error-ink)]">{errorMsg}</p>
+          )}
           <button
             type="submit"
             disabled={saving || questionPrompt.trim().length < 3 || answerText.trim().length < 5}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink hover:bg-ledger-gold-hover disabled:opacity-50"
+            className="btn-pill-gold px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-            Save & Index Insight
+            {saving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Plus className="h-3.5 w-3.5" />
+            )}
+            Save &amp; Index Insight
           </button>
         </form>
       </section>
 
       <section className="space-y-3">
         {insights.map((item) => (
-          <div key={item.id} className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="rounded border border-ledger-ink/10 bg-ledger-sage px-2 py-0.5 font-mono text-[11px] font-medium text-ledger-sage-ink">
+          <div
+            key={item.id}
+            className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <span className="inline-flex rounded-full border border-[var(--rule)] bg-[var(--ledger-sage)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--ledger-sage-ink)]">
                   {item.category}
                 </span>
-                <h3 className="mt-2 text-sm font-semibold text-ledger-ink">
+                <h3 className="mt-2.5 font-serif text-lg font-normal leading-snug tracking-[-0.01em] text-[var(--ink)]">
                   {item.question_prompt}
                 </h3>
-                <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-ledger-muted">
+                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[var(--soft)]">
                   {item.answer_text}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => void handleDelete(item.id)}
-                className="rounded p-1.5 text-ledger-muted hover:bg-ledger-error-bg hover:text-ledger-error"
+                className="shrink-0 rounded-lg p-2 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
                 aria-label="Delete insight"
               >
                 <Trash2 className="h-4 w-4" />

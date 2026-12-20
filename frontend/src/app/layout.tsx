@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
-import "@fontsource/ibm-plex-sans/400.css";
-import "@fontsource/ibm-plex-sans/500.css";
-import "@fontsource/ibm-plex-sans/600.css";
-import "@fontsource/ibm-plex-sans/700.css";
-import "@fontsource/jetbrains-mono/400.css";
-import "@fontsource/jetbrains-mono/500.css";
-import "@fontsource/jetbrains-mono/600.css";
+import "@fontsource-variable/newsreader/wght.css";
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-500.css";
+import "@fontsource/ibm-plex-sans/latin-600.css";
+import "@fontsource/jetbrains-mono/latin-400.css";
+import "@fontsource/jetbrains-mono/latin-500.css";
+import "@fontsource/jetbrains-mono/latin-600.css";
 
 import "./globals.css";
 
@@ -26,6 +26,8 @@ function resolveMetadataBase(): URL {
 const SITE_TITLE = "ProofFolio — Citation-Grounded AI Engineering Portfolios";
 const SITE_DESCRIPTION =
   "AI-verified engineering portfolio platform with citation-grounded Hybrid RAG Q&A, GitHub proof indexing, and evidence-backed job description fit analysis.";
+
+const THEME_INIT_SCRIPT = `(function(){try{var colors={"daylight":"#f7f6f1","ledger":"#f0ece1","night-flight":"#111317","obsidian":"#000000"};var sf=localStorage.getItem("prooffolio-surface");var st=localStorage.getItem("prooffolio-theme");var prefersDark=window.matchMedia("(prefers-color-scheme: dark)").matches;var validSf=sf==="daylight"||sf==="ledger"||sf==="night-flight"||sf==="obsidian"?sf:null;var t=validSf?(validSf==="night-flight"||validSf==="obsidian"?"night":"day"):(st==="night"||st==="day"?st:(prefersDark?"night":"day"));var finalSf=validSf||(t==="night"?"obsidian":"daylight");document.documentElement.dataset.theme=t;document.documentElement.dataset.surface=finalSf;var m=document.querySelector('meta[name="theme-color"]');if(m){m.setAttribute("content",colors[finalSf]||"#f7f6f1");}document.documentElement.dataset.reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)").matches?"true":"false";}catch(e){document.documentElement.dataset.theme="day";document.documentElement.dataset.surface="daylight";}})();`;
 
 export const metadata: Metadata = {
   metadataBase: resolveMetadataBase(),
@@ -66,8 +68,12 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
-      <body className="min-h-screen bg-ledger-canvas font-sans text-ledger-ink antialiased selection:bg-ledger-gold selection:text-ledger-ink">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <meta name="theme-color" content="#f7f6f1" />
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-screen bg-[var(--paper)] font-sans text-[var(--ink)] antialiased selection:bg-[var(--accent-gold)] selection:text-[#1a1a18]">
         {children}
       </body>
     </html>

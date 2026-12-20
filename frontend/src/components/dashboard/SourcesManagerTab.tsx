@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -7,12 +8,19 @@ import {
   Loader2,
   RefreshCw,
   Trash2,
-  X,
 } from "lucide-react";
 
 import { GitHubIcon } from "@/components/BrandIcons";
 
 import type { DocumentResponse, GitHubRepoItem } from "@/lib/types";
+
+const GitHubRepoPickerModal = dynamic(
+  () =>
+    import("@/components/dashboard/GitHubRepoPickerModal").then(
+      (m) => m.GitHubRepoPickerModal,
+    ),
+  { ssr: false },
+);
 
 interface SourcesManagerTabProps {
   documents: DocumentResponse[];
@@ -21,11 +29,17 @@ interface SourcesManagerTabProps {
 }
 
 const STATUS_BADGE: Record<string, string> = {
-  queued: "border border-ledger-ink/12 bg-ledger-mid text-ledger-muted",
-  parsing: "border border-ledger-warn/30 bg-ledger-warn/10 text-ledger-warn",
-  indexed: "border border-ledger-ink/15 bg-ledger-verified text-ledger-verified-ink",
-  failed: "border border-ledger-error/25 bg-ledger-error-bg text-ledger-error-ink",
+  queued: "border border-[var(--rule)] bg-[var(--surface-mid)] text-[var(--soft)]",
+  parsing:
+    "border border-[color-mix(in_srgb,var(--warn-ink)_30%,transparent)] bg-[color-mix(in_srgb,var(--warn-ink)_10%,transparent)] text-[var(--warn-ink)]",
+  indexed:
+    "border border-[color-mix(in_srgb,var(--verified-ink)_24%,transparent)] bg-[var(--verified-bg)] text-[var(--verified-ink)]",
+  failed:
+    "border border-[color-mix(in_srgb,var(--error-ink)_25%,transparent)] bg-[var(--error-bg)] text-[var(--error-ink)]",
 };
+
+const FIELD_CLASS =
+  "w-full rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-xs text-[var(--ink)] placeholder:text-[var(--soft)]/65 transition-colors focus:border-[var(--ink)] focus:outline-none";
 
 export function SourcesManagerTab({
   documents,
@@ -208,38 +222,42 @@ export function SourcesManagerTab({
   return (
     <div className="space-y-6">
       {errorMsg && (
-        <div className="rounded-lg border border-ledger-error/25 bg-ledger-error-bg px-4 py-2.5 text-xs font-medium text-ledger-error-ink">
+        <div className="rounded-xl border border-[color-mix(in_srgb,var(--error-ink)_25%,transparent)] bg-[var(--error-bg)] px-4 py-2.5 text-xs font-medium text-[var(--error-ink)]">
           {errorMsg}
         </div>
       )}
       {infoMsg && (
-        <div className="rounded-lg border border-ledger-ink/15 bg-ledger-verified px-4 py-2.5 text-xs font-medium text-ledger-verified-ink">
+        <div className="rounded-xl border border-[color-mix(in_srgb,var(--verified-ink)_22%,transparent)] bg-[var(--verified-bg)] px-4 py-2.5 text-xs font-medium text-[var(--verified-ink)]">
           {infoMsg}
         </div>
       )}
 
       <div className="grid gap-5 lg:grid-cols-3">
         {/* Resume Upload */}
-        <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
-          <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+        <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+          <div className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--soft)]">
             01 • Primary Source
           </div>
-          <h2 className="mt-1 text-sm font-semibold text-ledger-ink">Resume PDF</h2>
-          <p className="mt-1 text-xs leading-relaxed text-ledger-muted">
+          <h2 className="mt-1.5 font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+            Resume PDF
+          </h2>
+          <p className="mt-1.5 text-xs leading-relaxed text-[var(--soft)]">
             Extracts structured profile JSON and indexes entity chunks. Max 15 MB.{" "}
             {existingResume && !resumeInFlight
               ? "Uploading a new resume replaces your previous resume and parsed profile only after parsing succeeds."
               : ""}
           </p>
           <label
-            className={`mt-4 flex items-center justify-center gap-2 rounded-lg border border-dashed border-ledger-outline bg-ledger-canvas px-4 py-6 text-xs font-semibold text-ledger-ink transition ${
-              resumeBusy ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-ledger-low"
+            className={`mt-5 flex items-center justify-center gap-2 rounded-xl border border-dashed border-[color-mix(in_srgb,var(--ink)_24%,transparent)] bg-[var(--paper)] px-4 py-7 text-xs font-medium text-[var(--ink)] transition-colors ${
+              resumeBusy
+                ? "cursor-not-allowed opacity-60"
+                : "cursor-pointer hover:border-[var(--ink)] hover:bg-[var(--surface-low)]"
             }`}
           >
             {resumeBusy ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <FileUp className="h-4 w-4 text-ledger-gold-ink" />
+              <FileUp className="h-4 w-4 text-[var(--accent-gold-ink)]" />
             )}
             <span>
               {uploadingResume
@@ -263,31 +281,34 @@ export function SourcesManagerTab({
             />
           </label>
           {resumeInFlight && (
-            <p className="mt-2 text-[11px] text-ledger-warn">
+            <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--warn-ink)]">
               One resume can be parsed at a time. Wait until indexing finishes before uploading another.
             </p>
           )}
         </section>
 
         {/* Supporting PDF Upload */}
-        <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
-          <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+        <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+          <div className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--soft)]">
             02 • Supporting Docs
           </div>
-          <h2 className="mt-1 text-sm font-semibold text-ledger-ink">Research & Project PDFs</h2>
+          <h2 className="mt-1.5 font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+            Research &amp; Project PDFs
+          </h2>
           <form
             noValidate
             onSubmit={(e) => void handleSupportingPdfUpload(e)}
-            className="mt-3 space-y-2.5"
+            className="mt-4 space-y-2.5"
           >
             <select
               value={pdfType}
+              aria-label="Document source type"
               onChange={(e) =>
                 setPdfType(
                   e.target.value as "research_paper" | "project_report" | "architecture_doc",
                 )
               }
-              className="w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-2.5 py-1.5 text-xs text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold"
+              className={FIELD_CLASS}
             >
               <option value="research_paper">Research Paper</option>
               <option value="project_report">Project Report</option>
@@ -298,7 +319,7 @@ export function SourcesManagerTab({
               placeholder="Document Title (auto-filled from PDF)"
               value={pdfTitle}
               onChange={(e) => setPdfTitle(e.target.value)}
-              className="w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-2.5 py-1.5 text-xs text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold"
+              className={FIELD_CLASS}
             />
             <input
               type="text"
@@ -306,7 +327,7 @@ export function SourcesManagerTab({
               placeholder="Linked Project (optional)"
               value={linkedProject}
               onChange={(e) => setLinkedProject(e.target.value)}
-              className="w-full rounded-lg border border-ledger-ink/20 bg-ledger-surface px-2.5 py-1.5 text-xs text-ledger-ink focus:outline-none focus:ring-2 focus:ring-ledger-gold"
+              className={FIELD_CLASS}
             />
             <datalist id="candidate-project-names">
               {projectNames.map((name) => (
@@ -314,11 +335,11 @@ export function SourcesManagerTab({
               ))}
             </datalist>
             <label
-              className={`flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-ledger-outline bg-ledger-canvas px-3 py-3 text-xs font-medium text-ledger-ink transition hover:bg-ledger-low ${
+              className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[color-mix(in_srgb,var(--ink)_24%,transparent)] bg-[var(--paper)] px-3 py-3 text-xs font-medium text-[var(--ink)] transition-colors hover:border-[var(--ink)] hover:bg-[var(--surface-low)] ${
                 uploadingPdf ? "cursor-not-allowed opacity-60" : ""
               }`}
             >
-              <FileUp className="h-4 w-4 shrink-0 text-ledger-gold-ink" />
+              <FileUp className="h-4 w-4 shrink-0 text-[var(--accent-gold-ink)]" />
               <span className="truncate">
                 {pdfFile
                   ? `${pdfFile.name} (${Math.max(1, Math.round(pdfFile.size / 1024))} KB)`
@@ -355,7 +376,7 @@ export function SourcesManagerTab({
             <button
               type="submit"
               disabled={uploadingPdf}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-3 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover disabled:opacity-50"
+              className="btn-pill-gold w-full px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
             >
               {uploadingPdf && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {uploadingPdf ? "Uploading PDF..." : "Upload & Index PDF"}
@@ -364,20 +385,22 @@ export function SourcesManagerTab({
         </section>
 
         {/* GitHub Markdown Picker */}
-        <section className="flex flex-col justify-between rounded-lg border border-ledger-ink/12 bg-ledger-surface p-5">
+        <section className="flex flex-col justify-between rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
           <div>
-            <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <div className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--soft)]">
               03 • Repository Docs
             </div>
-            <h2 className="mt-1 text-sm font-semibold text-ledger-ink">GitHub Markdown Sync</h2>
-            <p className="mt-1 text-xs leading-relaxed text-ledger-muted">
+            <h2 className="mt-1.5 font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+              GitHub Markdown Sync
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--soft)]">
               Indexes README.md, ARCHITECTURE.md, and docs/**/*.md from your selected repositories.
             </p>
           </div>
           <button
             type="button"
             onClick={() => void openGithubModal()}
-            className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2.5 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover"
+            className="btn-pill-ink mt-5 w-full px-4 py-2.5 text-xs"
           >
             <GitHubIcon className="h-4 w-4" />
             Sync GitHub Repos
@@ -386,55 +409,57 @@ export function SourcesManagerTab({
       </div>
 
       {/* Live Document Status Ledger Table */}
-      <section className="overflow-hidden rounded-lg border border-ledger-ink/12 bg-ledger-surface">
-        <div className="flex items-center justify-between border-b border-ledger-ink/10 bg-ledger-low px-5 py-3.5">
-          <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-ledger-ink">
+      <section className="overflow-hidden rounded-2xl border border-[var(--rule)] bg-[var(--card)]">
+        <div className="flex items-center justify-between border-b border-[var(--rule)] bg-[var(--surface-low)] px-6 py-4">
+          <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
             Indexed Knowledge Sources Ledger
           </h2>
           <button
             type="button"
             onClick={() => void onRefresh()}
-            className="inline-flex items-center gap-1 font-mono text-xs font-medium text-ledger-muted hover:text-ledger-ink"
+            className="btn-pill-line px-3 py-1.5 font-mono text-[11px]"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className="h-3 w-3" />
             Refresh
           </button>
         </div>
 
         {documents.length === 0 ? (
-          <p className="p-8 text-center text-xs text-ledger-muted">
+          <p className="p-10 text-center text-xs text-[var(--soft)]">
             No knowledge sources uploaded yet.
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-ledger-ink/10 bg-ledger-canvas font-mono text-[11px] uppercase tracking-wider text-ledger-muted">
-                  <th className="px-5 py-2.5 font-medium">Document</th>
-                  <th className="px-4 py-2.5 font-medium">Source Type</th>
-                  <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="px-4 py-2.5 font-medium">Commit / Guard</th>
-                  <th className="px-5 py-2.5 text-right font-medium">Actions</th>
+                <tr className="border-b border-[var(--rule)] bg-[var(--paper)] font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--soft)]">
+                  <th className="px-6 py-3 font-medium">Document</th>
+                  <th className="px-4 py-3 font-medium">Source Type</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium">Commit / Guard</th>
+                  <th className="px-6 py-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-ledger-ink/8">
+              <tbody className="divide-y divide-[var(--rule)]">
                 {documents.map((doc) => (
-                  <tr key={doc.id} className="hover:bg-ledger-canvas/60">
-                    <td className="px-5 py-3.5">
-                      <div className="font-semibold text-ledger-ink">{doc.title}</div>
+                  <tr key={doc.id} className="transition-colors hover:bg-[var(--surface-low)]">
+                    <td className="px-6 py-3.5">
+                      <div className="font-medium text-[var(--ink)]">{doc.title}</div>
                       {doc.error_message && (
-                        <div className="mt-1 text-xs text-ledger-error">{doc.error_message}</div>
+                        <div className="mt-1 text-xs text-[var(--error-ink)]">
+                          {doc.error_message}
+                        </div>
                       )}
                     </td>
                     <td className="px-4 py-3.5">
-                      <span className="rounded border border-ledger-ink/10 bg-ledger-low px-2 py-0.5 font-mono text-[11px] text-ledger-muted">
+                      <span className="rounded-full border border-[var(--rule)] bg-[var(--surface-low)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--soft)]">
                         {doc.source_type}
                       </span>
                     </td>
                     <td className="px-4 py-3.5">
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium capitalize ${
-                          STATUS_BADGE[doc.status] ?? "bg-ledger-mid text-ledger-muted"
+                          STATUS_BADGE[doc.status] ?? "bg-[var(--surface-mid)] text-[var(--soft)]"
                         }`}
                       >
                         {doc.status}
@@ -443,16 +468,16 @@ export function SourcesManagerTab({
                     <td className="px-4 py-3.5">
                       <div className="flex flex-wrap items-center gap-2">
                         {doc.github_commit_sha ? (
-                          <span className="rounded bg-ledger-mid px-1.5 py-0.5 font-mono text-[11px] text-ledger-ink">
+                          <span className="rounded-md bg-[var(--surface-mid)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ink)]">
                             {doc.github_commit_sha.slice(0, 8)}
                           </span>
                         ) : (
-                          <span className="font-mono text-[11px] text-ledger-muted">—</span>
+                          <span className="font-mono text-[11px] text-[var(--soft)]">—</span>
                         )}
                         {doc.injection_flags.length > 0 && (
                           <span
                             title={doc.injection_flags.map((f) => f.rule || f.type).join(", ")}
-                            className="inline-flex items-center gap-1 rounded-full border border-ledger-error/30 bg-ledger-error-bg px-2 py-0.5 font-mono text-[11px] font-medium text-ledger-error-ink"
+                            className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--error-ink)_30%,transparent)] bg-[var(--error-bg)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--error-ink)]"
                           >
                             <AlertTriangle className="h-3 w-3" />
                             {doc.injection_flags.length} injection_flags stripped
@@ -460,13 +485,13 @@ export function SourcesManagerTab({
                         )}
                       </div>
                     </td>
-                    <td className="px-5 py-3.5 text-right">
+                    <td className="px-6 py-3.5 text-right">
                       <div className="inline-flex items-center gap-2">
                         {doc.source_type === "github_markdown" && doc.github_repo && (
                           <button
                             type="button"
                             onClick={() => void handleSyncRepos([doc.github_repo!], true)}
-                            className="inline-flex items-center gap-1 rounded-md border border-ledger-ink/15 bg-ledger-surface px-2.5 py-1 text-xs font-medium text-ledger-ink hover:bg-ledger-low"
+                            className="btn-pill-line px-2.5 py-1 text-[11px]"
                           >
                             <RefreshCw className="h-3 w-3" />
                             Re-sync
@@ -475,7 +500,7 @@ export function SourcesManagerTab({
                         <button
                           type="button"
                           onClick={() => void handleDeleteDoc(doc.id)}
-                          className="rounded-md p-1.5 text-ledger-muted hover:bg-ledger-error-bg hover:text-ledger-error"
+                          className="rounded-lg p-1.5 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
                           aria-label={`Delete ${doc.title}`}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -491,83 +516,22 @@ export function SourcesManagerTab({
       </section>
 
       {/* GitHub Repo Picker Modal */}
-      {repoModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ledger-ink/35 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-ledger-ink/15 bg-ledger-surface shadow-[0_8px_24px_-4px_rgba(36,36,35,0.16)]">
-            <div className="flex items-center justify-between border-b border-ledger-ink/10 bg-ledger-low px-5 py-3.5">
-              <h3 className="text-sm font-semibold text-ledger-ink">Select GitHub Repositories</h3>
-              <button
-                type="button"
-                onClick={() => setRepoModalOpen(false)}
-                className="rounded p-1 text-ledger-muted hover:bg-ledger-mid hover:text-ledger-ink"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="flex-1 space-y-2 overflow-y-auto p-4">
-              {loadingRepos ? (
-                <div className="flex items-center justify-center py-8 font-mono text-xs text-ledger-muted">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Loading your GitHub repositories...
-                </div>
-              ) : repos.length === 0 ? (
-                <p className="py-6 text-center text-xs text-ledger-muted">No repositories found.</p>
-              ) : (
-                repos.map((repo) => {
-                  const checked = selectedRepos.has(repo.full_name);
-                  return (
-                    <label
-                      key={repo.full_name}
-                      className="flex cursor-pointer items-start gap-3 rounded-lg border border-ledger-ink/12 bg-ledger-canvas p-3 hover:bg-ledger-low"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {
-                          const next = new Set(selectedRepos);
-                          if (checked) next.delete(repo.full_name);
-                          else next.add(repo.full_name);
-                          setSelectedRepos(next);
-                        }}
-                        className="mt-0.5 h-4 w-4 rounded border-ledger-outline accent-ledger-gold"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 font-mono text-xs font-semibold text-ledger-ink">
-                          <span>{repo.full_name}</span>
-                          {repo.private && (
-                            <span className="rounded bg-ledger-mid px-1.5 py-0.5 text-[10px] font-medium text-ledger-muted">
-                              Private
-                            </span>
-                          )}
-                        </div>
-                        {repo.description && (
-                          <p className="mt-0.5 text-xs text-ledger-muted">{repo.description}</p>
-                        )}
-                      </div>
-                    </label>
-                  );
-                })
-              )}
-            </div>
-            <div className="flex items-center justify-between border-t border-ledger-ink/10 bg-ledger-low px-5 py-3">
-              <span className="font-mono text-xs text-ledger-muted">{selectedRepos.size} selected</span>
-              <button
-                type="button"
-                disabled={syncingRepos || selectedRepos.size === 0}
-                onClick={() => void handleSyncRepos(Array.from(selectedRepos), false)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink hover:bg-ledger-gold-hover disabled:opacity-50"
-              >
-                {syncingRepos && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Sync Markdown Docs
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {repoModalOpen ? (
+        <GitHubRepoPickerModal
+          repos={repos}
+          loadingRepos={loadingRepos}
+          selectedRepos={selectedRepos}
+          syncingRepos={syncingRepos}
+          onToggleRepo={(fullName) => {
+            const next = new Set(selectedRepos);
+            if (next.has(fullName)) next.delete(fullName);
+            else next.add(fullName);
+            setSelectedRepos(next);
+          }}
+          onClose={() => setRepoModalOpen(false)}
+          onSync={() => void handleSyncRepos(Array.from(selectedRepos), false)}
+        />
+      ) : null}
     </div>
   );
 }

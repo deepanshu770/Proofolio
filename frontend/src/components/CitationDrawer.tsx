@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { ExternalLink, FileText, X } from "lucide-react";
 
 import { sanitizeExternalHref } from "@/lib/sse";
@@ -20,6 +21,17 @@ const SOURCE_LABELS: Record<string, string> = {
 };
 
 export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
+  useEffect(() => {
+    if (!citation) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [citation, onClose]);
+
   if (!citation) return null;
 
   const { label, data } = citation;
@@ -28,57 +40,61 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-ledger-ink/30 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="Citation Inspector"
       onClick={onClose}
     >
       <aside
-        className="flex h-full w-full max-w-md flex-col border-l border-ledger-ink/15 bg-ledger-surface shadow-[0_8px_24px_-4px_rgba(36,36,35,0.16)]"
+        className="flex h-full w-full max-w-md flex-col border-l border-[var(--rule)] bg-[var(--card)] text-[var(--ink)] shadow-[0_16px_48px_-12px_rgba(0,0,0,0.35)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-ledger-ink/10 bg-ledger-low px-5 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--rule)] bg-[var(--surface-low)] px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <span className="rounded border border-ledger-gold-ink/30 bg-ledger-gold px-2 py-0.5 font-mono text-xs font-semibold text-ledger-ink">
+            <span className="rounded-full border border-[var(--accent-ochre)]/50 bg-[var(--accent-gold)]/25 px-2.5 py-0.5 font-mono text-xs font-semibold text-[var(--ink)]">
               [{label}]
             </span>
-            <h2 className="text-sm font-semibold text-ledger-ink">Source Evidence Inspector</h2>
+            <h2 className="font-serif text-lg font-normal tracking-[-0.015em] text-[var(--ink)]">
+              Source Evidence Inspector
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-ledger-muted transition hover:bg-ledger-mid hover:text-ledger-ink"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-[var(--soft)] transition hover:border-[var(--rule)] hover:bg-[var(--surface-mid)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
             aria-label="Close drawer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-5">
+        <div className="flex-1 space-y-6 overflow-y-auto p-6">
           <div>
-            <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <div className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
               Source Type
             </div>
-            <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-ledger-ink/15 bg-ledger-verified px-2.5 py-1 font-mono text-xs font-medium text-ledger-verified-ink">
+            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--rule)] bg-[var(--verified-bg)] px-3 py-1 font-mono text-xs font-medium text-[var(--verified-ink)]">
               <FileText className="h-3.5 w-3.5" />
               {sourceTypeLabel}
-              {data.page_number ? ` • Page ${data.page_number}` : ""}
+              {data.page_number ? ` · Page ${data.page_number}` : ""}
             </div>
           </div>
 
           <div>
-            <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <div className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
               Section / Location
             </div>
-            <p className="mt-1 text-sm font-semibold text-ledger-ink">{data.section_label}</p>
+            <p className="mt-1.5 font-serif text-lg font-normal leading-snug tracking-[-0.01em] text-[var(--ink)]">
+              {data.section_label}
+            </p>
           </div>
 
           <div>
-            <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+            <div className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
               Verified Excerpt
             </div>
-            <blockquote className="mt-2 rounded-lg border border-ledger-ink/12 border-l-4 border-l-ledger-gold bg-ledger-low p-4 text-sm leading-relaxed text-ledger-ink">
+            <blockquote className="mt-2 rounded-xl border border-[var(--rule)] border-l-4 border-l-[var(--accent-ochre)] bg-[var(--surface-low)] p-4 text-sm leading-relaxed text-[var(--ink)]">
               {data.excerpt}
             </blockquote>
           </div>
@@ -89,7 +105,7 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
                 href={safeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3.5 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-low"
+                className="btn-pill-line px-4 py-2 text-xs"
               >
                 Open Original Source
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -97,14 +113,18 @@ export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {
             </div>
           )}
 
-          <div className="border-t border-ledger-ink/10 pt-4">
-            <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+          <div className="border-t border-[var(--rule)] pt-5">
+            <div className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
               Chunk Identifier
             </div>
-            <code className="mt-1 block break-all rounded bg-ledger-low px-2.5 py-1.5 font-mono text-xs text-ledger-muted">
+            <code className="mt-2 block break-all rounded-lg border border-[var(--rule)] bg-[var(--surface-low)] px-3 py-2 font-mono text-xs text-[var(--soft)]">
               {data.chunk_id}
             </code>
           </div>
+        </div>
+
+        <div className="border-t border-[var(--rule)] bg-[var(--surface-low)] px-6 py-3 font-mono text-[11px] text-[var(--quiet)]">
+          Press Esc or click outside to close
         </div>
       </aside>
     </div>

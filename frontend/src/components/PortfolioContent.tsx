@@ -18,7 +18,8 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
     ["research_paper", "project_report", "architecture_doc"].includes(d.source_type),
   );
 
-  const githubHref = sanitizeExternalHref(links.github_url) || `https://github.com/${portfolio.github_username}`;
+  const githubHref =
+    sanitizeExternalHref(links.github_url) || `https://github.com/${portfolio.github_username}`;
   const linkedinHref = sanitizeExternalHref(links.linkedin_url);
   const websiteHref = sanitizeExternalHref(links.website_url);
   const emailHref = links.email ? sanitizeExternalHref(`mailto:${links.email}`) : null;
@@ -26,22 +27,22 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
   return (
     <div className="space-y-6">
       {/* Candidate Identity Header */}
-      <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
+      <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6 sm:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-5">
+          <div className="min-w-0">
+            <div className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
               Candidate Ledger
             </div>
-            <h1 className="mt-1 text-2xl font-semibold tracking-[-0.015em] text-ledger-ink sm:text-3xl">
+            <h1 className="mt-1.5 font-serif text-3xl font-normal leading-tight tracking-[-0.02em] text-[var(--ink)] sm:text-4xl">
               {profile.full_name || portfolio.github_username}
             </h1>
             {profile.headline && (
-              <p className="mt-1 text-base font-medium text-ledger-muted">{profile.headline}</p>
+              <p className="mt-1.5 text-base font-normal text-[var(--soft)]">{profile.headline}</p>
             )}
-            <div className="mt-3.5 flex flex-wrap items-center gap-3 font-mono text-xs text-ledger-muted">
+            <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-xs text-[var(--soft)]">
               {profile.location && (
-                <span className="inline-flex items-center gap-1 rounded border border-ledger-ink/10 bg-ledger-low px-2 py-0.5">
-                  <MapPin className="h-3 w-3" />
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--rule)] bg-[var(--surface-low)] px-2.5 py-0.5 text-[var(--soft)]">
+                  <MapPin className="h-3 w-3" aria-hidden="true" />
                   {profile.location}
                 </span>
               )}
@@ -50,7 +51,7 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                   href={githubHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-ledger-ink underline decoration-ledger-outline underline-offset-2 hover:text-ledger-gold-ink"
+                  className="inline-flex items-center gap-1.5 text-[var(--ink)] underline decoration-[var(--rule)] underline-offset-4 transition-colors hover:decoration-[var(--accent-ochre)]"
                 >
                   <GitHubIcon className="h-3.5 w-3.5" />
                   GitHub
@@ -61,7 +62,7 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                   href={linkedinHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-ledger-ink underline decoration-ledger-outline underline-offset-2 hover:text-ledger-gold-ink"
+                  className="inline-flex items-center gap-1.5 text-[var(--ink)] underline decoration-[var(--rule)] underline-offset-4 transition-colors hover:decoration-[var(--accent-ochre)]"
                 >
                   <LinkedInIcon className="h-3.5 w-3.5" />
                   LinkedIn
@@ -72,18 +73,18 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                   href={websiteHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-ledger-ink underline decoration-ledger-outline underline-offset-2 hover:text-ledger-gold-ink"
+                  className="inline-flex items-center gap-1.5 text-[var(--ink)] underline decoration-[var(--rule)] underline-offset-4 transition-colors hover:decoration-[var(--accent-ochre)]"
                 >
-                  <Globe className="h-3.5 w-3.5" />
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
                   Website
                 </a>
               )}
               {emailHref && (
                 <a
                   href={emailHref}
-                  className="inline-flex items-center gap-1 text-ledger-ink underline decoration-ledger-outline underline-offset-2 hover:text-ledger-gold-ink"
+                  className="inline-flex items-center gap-1.5 text-[var(--ink)] underline decoration-[var(--rule)] underline-offset-4 transition-colors hover:decoration-[var(--accent-ochre)]"
                 >
-                  <Mail className="h-3.5 w-3.5" />
+                  <Mail className="h-3.5 w-3.5" aria-hidden="true" />
                   {links.email}
                 </a>
               )}
@@ -95,16 +96,16 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
               href={resumeDoc.download_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-lg border border-ledger-ink/15 bg-ledger-gold px-4 py-2 text-xs font-semibold text-ledger-ink transition hover:bg-ledger-gold-hover"
+              className="btn-pill-ink px-4 py-2.5 text-xs"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
               Download Resume PDF
             </a>
           )}
         </div>
 
         {profile.summary && (
-          <p className="mt-5 border-t border-ledger-ink/10 pt-4 text-sm leading-relaxed text-ledger-ink/90">
+          <p className="mt-6 border-t border-[var(--rule)] pt-5 text-sm leading-relaxed text-[var(--ink)]/90 sm:text-[15px]">
             {profile.summary}
           </p>
         )}
@@ -112,22 +113,29 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
 
       {/* Skills Matrix */}
       {profile.skill_groups && profile.skill_groups.length > 0 && (
-        <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
-          <h2 className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
-            Technical Skills Matrix
-          </h2>
+        <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+              Technical Skills Matrix
+            </h2>
+            <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--quiet)]">
+              {profile.skill_groups.length} domains
+            </span>
+          </div>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             {profile.skill_groups.map((grp, idx) => (
               <div
                 key={`${grp.domain}-${idx}`}
-                className="rounded-lg border border-ledger-ink/8 bg-ledger-low/50 p-3.5"
+                className="rounded-xl border border-[var(--rule)] bg-[var(--surface-low)] p-4"
               >
-                <div className="font-mono text-xs font-semibold text-ledger-ink">{grp.domain}</div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
+                <div className="font-mono text-xs font-medium uppercase tracking-[0.05em] text-[var(--soft)]">
+                  {grp.domain}
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {grp.skills.map((skill) => (
                     <span
                       key={skill}
-                      className="rounded-md border border-ledger-ink/12 bg-ledger-surface px-2 py-0.5 text-xs text-ledger-ink"
+                      className="rounded-full border border-[var(--rule)] bg-[var(--card)] px-2.5 py-0.5 text-xs text-[var(--ink)]"
                     >
                       {skill}
                     </span>
@@ -141,39 +149,49 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
 
       {/* Experience Timeline */}
       {profile.experience && profile.experience.length > 0 && (
-        <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
-          <h2 className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
-            Experience Timeline
-          </h2>
-          <div className="mt-5 space-y-6 border-l border-ledger-outline pl-5">
+        <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+              Experience Timeline
+            </h2>
+            <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--quiet)]">
+              {profile.experience.length} {profile.experience.length === 1 ? "role" : "roles"}
+            </span>
+          </div>
+          <div className="mt-5 space-y-7 border-l border-[var(--rule)] pl-5">
             {profile.experience.map((exp, idx) => (
               <div key={`${exp.company}-${idx}`} className="relative">
-                <span className="absolute -left-[25px] top-1.5 h-2.5 w-2.5 rounded-full border border-ledger-ink/30 bg-ledger-gold" />
+                <span
+                  className="absolute -left-[25px] top-1.5 h-2.5 w-2.5 rounded-full border border-[var(--paper)] bg-[var(--accent-ochre)]"
+                  aria-hidden="true"
+                />
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
-                    <h3 className="text-base font-semibold text-ledger-ink">{exp.role}</h3>
-                    <div className="text-xs font-medium text-ledger-muted">
+                    <h3 className="font-serif text-lg font-normal leading-snug tracking-[-0.01em] text-[var(--ink)]">
+                      {exp.role}
+                    </h3>
+                    <div className="mt-0.5 text-xs font-medium text-[var(--soft)]">
                       {exp.company}
-                      {exp.location ? ` • ${exp.location}` : ""}
+                      {exp.location ? ` · ${exp.location}` : ""}
                     </div>
                   </div>
-                  <span className="rounded border border-ledger-ink/10 bg-ledger-low px-2 py-0.5 font-mono text-xs tabular-nums text-ledger-muted">
+                  <span className="rounded-full border border-[var(--rule)] bg-[var(--surface-low)] px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--soft)]">
                     {exp.period}
                   </span>
                 </div>
                 {exp.highlights.length > 0 && (
-                  <ul className="mt-2.5 list-disc space-y-1.5 pl-4 text-sm leading-relaxed text-ledger-ink/90">
+                  <ul className="mt-3 list-disc space-y-1.5 pl-4 text-sm leading-relaxed text-[var(--ink)]/90">
                     {exp.highlights.map((h, hIdx) => (
                       <li key={hIdx}>{h}</li>
                     ))}
                   </ul>
                 )}
                 {exp.technologies.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-1.5">
+                  <div className="mt-3.5 flex flex-wrap gap-1.5">
                     {exp.technologies.map((tech) => (
                       <span
                         key={tech}
-                        className="rounded bg-ledger-mid px-2 py-0.5 font-mono text-[11px] text-ledger-ink"
+                        className="rounded-full border border-[var(--rule)] bg-[var(--surface-mid)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ink)]"
                       >
                         {tech}
                       </span>
@@ -188,10 +206,15 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
 
       {/* Selected Projects */}
       {profile.projects && profile.projects.length > 0 && (
-        <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
-          <h2 className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
-            Selected Projects
-          </h2>
+        <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+              Selected Projects
+            </h2>
+            <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--quiet)]">
+              {profile.projects.length} {profile.projects.length === 1 ? "project" : "projects"}
+            </span>
+          </div>
           <div className="mt-4 grid gap-4 md:grid-cols-2">
             {profile.projects.map((proj, idx) => {
               const repoHref = sanitizeExternalHref(proj.repo_url);
@@ -199,21 +222,25 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
               return (
                 <div
                   key={`${proj.name}-${idx}`}
-                  className="flex flex-col justify-between rounded-lg border border-ledger-ink/10 bg-ledger-canvas p-4"
+                  className="flex flex-col justify-between rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-5"
                 >
                   <div>
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-ledger-ink">{proj.name}</h3>
-                        <p className="mt-0.5 text-xs text-ledger-muted">{proj.tagline}</p>
+                      <div className="min-w-0">
+                        <h3 className="font-serif text-lg font-normal leading-snug tracking-[-0.01em] text-[var(--ink)]">
+                          {proj.name}
+                        </h3>
+                        <p className="mt-1 text-xs leading-relaxed text-[var(--soft)]">
+                          {proj.tagline}
+                        </p>
                       </div>
-                      <div className="flex items-center gap-2 font-mono text-[11px]">
+                      <div className="flex items-center gap-1.5 font-mono text-[11px]">
                         {repoHref && (
                           <a
                             href={repoHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded border border-ledger-ink/15 bg-ledger-surface px-2 py-0.5 text-ledger-ink hover:bg-ledger-low"
+                            className="btn-pill-line px-2.5 py-1 text-[11px]"
                           >
                             <GitHubIcon className="h-3 w-3" />
                             Code
@@ -224,16 +251,16 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                             href={liveHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded border border-ledger-ink/15 bg-ledger-surface px-2 py-0.5 text-ledger-ink hover:bg-ledger-low"
+                            className="btn-pill-line px-2.5 py-1 text-[11px]"
                           >
-                            <ExternalLink className="h-3 w-3" />
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
                             Live
                           </a>
                         )}
                       </div>
                     </div>
                     {proj.highlights.length > 0 && (
-                      <ul className="mt-2.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-ledger-ink/90">
+                      <ul className="mt-3 list-disc space-y-1 pl-4 text-xs leading-relaxed text-[var(--ink)]/90">
                         {proj.highlights.map((h, hIdx) => (
                           <li key={hIdx}>{h}</li>
                         ))}
@@ -241,11 +268,11 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                     )}
                   </div>
                   {proj.technologies.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-ledger-ink/8 pt-2.5">
+                    <div className="mt-4 flex flex-wrap gap-1.5 border-t border-[var(--rule)] pt-3">
                       {proj.technologies.map((tech) => (
                         <span
                           key={tech}
-                          className="rounded bg-ledger-mid px-2 py-0.5 font-mono text-[11px] text-ledger-ink"
+                          className="rounded-full bg-[var(--surface-mid)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ink)]"
                         >
                           {tech}
                         </span>
@@ -261,25 +288,34 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
 
       {/* Papers & Technical Documents */}
       {paperDocs.length > 0 && (
-        <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
-          <h2 className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
-            Research Papers & Technical PDFs
-          </h2>
-          <div className="mt-4 divide-y divide-ledger-ink/8 rounded-lg border border-ledger-ink/10">
+        <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+              Research Papers &amp; Technical PDFs
+            </h2>
+            <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--quiet)]">
+              {paperDocs.length} {paperDocs.length === 1 ? "document" : "documents"}
+            </span>
+          </div>
+          <div className="mt-4 divide-y divide-[var(--rule)] overflow-hidden rounded-xl border border-[var(--rule)]">
             {paperDocs.map((doc) => {
               const dlHref = sanitizeExternalHref(doc.download_url);
               return (
                 <div
                   key={doc.id}
-                  className="flex items-center justify-between gap-3 bg-ledger-canvas/60 px-4 py-3"
+                  className="flex items-center justify-between gap-3 bg-[var(--surface-low)] px-4 py-3.5"
                 >
-                  <div className="flex items-center gap-3">
-                    <FileText className="h-4 w-4 text-ledger-muted" />
-                    <div>
-                      <div className="text-sm font-semibold text-ledger-ink">{doc.title}</div>
-                      <div className="mt-0.5 font-mono text-[11px] uppercase tracking-wider text-ledger-muted">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--rule)] bg-[var(--card)] text-[var(--soft)]">
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-[var(--ink)]">
+                        {doc.title}
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--quiet)]">
                         {doc.source_type.replaceAll("_", " ")}
-                        {doc.linked_project_name ? ` • ${doc.linked_project_name}` : ""}
+                        {doc.linked_project_name ? ` · ${doc.linked_project_name}` : ""}
                       </div>
                     </div>
                   </div>
@@ -288,9 +324,9 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
                       href={dlHref}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-md border border-ledger-ink/15 bg-ledger-surface px-2.5 py-1 font-mono text-xs font-medium text-ledger-ink hover:bg-ledger-low"
+                      className="btn-pill-line shrink-0 px-3 py-1.5 font-mono text-[11px]"
                     >
-                      <Download className="h-3 w-3" />
+                      <Download className="h-3 w-3" aria-hidden="true" />
                       PDF
                     </a>
                   )}
@@ -303,27 +339,33 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
 
       {/* Education & Achievements */}
       {((profile.education && profile.education.length > 0) ||
-        (profile.publications_or_achievements && profile.publications_or_achievements.length > 0)) && (
-        <section className="rounded-lg border border-ledger-ink/12 bg-ledger-surface p-6">
-          <h2 className="font-mono text-[11px] font-medium uppercase tracking-wider text-ledger-muted">
-            Education & Achievements
+        (profile.publications_or_achievements &&
+          profile.publications_or_achievements.length > 0)) && (
+        <section className="rounded-2xl border border-[var(--rule)] bg-[var(--card)] p-6">
+          <h2 className="font-serif text-xl font-normal tracking-[-0.015em] text-[var(--ink)]">
+            Education &amp; Achievements
           </h2>
           {profile.education && profile.education.length > 0 && (
             <div className="mt-4 space-y-3">
               {profile.education.map((edu, idx) => (
-                <div key={`${edu.institution}-${idx}`} className="flex items-baseline justify-between gap-2">
+                <div
+                  key={`${edu.institution}-${idx}`}
+                  className="flex flex-wrap items-baseline justify-between gap-2"
+                >
                   <div>
-                    <div className="text-sm font-semibold text-ledger-ink">{edu.degree}</div>
-                    <div className="text-xs text-ledger-muted">{edu.institution}</div>
+                    <div className="text-sm font-medium text-[var(--ink)]">{edu.degree}</div>
+                    <div className="mt-0.5 text-xs text-[var(--soft)]">{edu.institution}</div>
                   </div>
-                  <span className="font-mono text-xs tabular-nums text-ledger-muted">{edu.period}</span>
+                  <span className="font-mono text-xs tabular-nums text-[var(--quiet)]">
+                    {edu.period}
+                  </span>
                 </div>
               ))}
             </div>
           )}
           {profile.publications_or_achievements &&
             profile.publications_or_achievements.length > 0 && (
-              <ul className="mt-4 list-disc space-y-1.5 border-t border-ledger-ink/10 pl-4 pt-3 text-sm text-ledger-ink/90">
+              <ul className="mt-5 list-disc space-y-1.5 border-t border-[var(--rule)] pl-4 pt-4 text-sm leading-relaxed text-[var(--ink)]/90">
                 {profile.publications_or_achievements.map((item, idx) => (
                   <li key={idx}>{item}</li>
                 ))}

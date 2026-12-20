@@ -95,6 +95,7 @@ services:
       - path: ${ENV_FILE:-../../.env.prod}
         required: false
     environment:
+      ENVIRONMENT: production
       NODE_ENV: production
       HOSTNAME: "0.0.0.0"
       PORT: "3000"
