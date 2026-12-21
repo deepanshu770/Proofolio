@@ -80,7 +80,7 @@ def chunk_pdf_pages(
     doc_title: str,
     pages: list[ParsedPage],
 ) -> list[ChunkPayload]:
-    """Strategy 4: Build page-preserving PDF chunks (~450 tokens max, 80-token overlap)."""
+    """Strategy 4: Build page-preserving PDF chunks (~280 tokens max, 35-token overlap)."""
     return _DEFAULT_PDF_PAGES_STRATEGY.chunk(
         source_type=source_type,
         doc_title=doc_title,

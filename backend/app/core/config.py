@@ -34,8 +34,8 @@ class Settings(BaseSettings):
 
     # Gemini API
     GEMINI_API_KEY: str = ""
-    GEMINI_MAIN_MODEL: str = "gemini-3.8-flash"
-    GEMINI_FAST_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_MAIN_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_FAST_MODEL: str = "gemini-3.1-flash-lite"
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-2"
     EMBEDDING_DIMENSIONS: int = 768
 

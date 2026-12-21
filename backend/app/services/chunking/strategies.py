@@ -16,10 +16,13 @@ from app.services.chunking.text_utils import (
 )
 from app.services.chunking.timeline import format_experience_timeline
 
-_DEFAULT_GITHUB_MAX_TOKENS = 600
-_DEFAULT_GITHUB_OVERLAP_TOKENS = 100
-_DEFAULT_PDF_MAX_TOKENS = 450
-_DEFAULT_PDF_OVERLAP_TOKENS = 80
+_DEFAULT_GITHUB_MAX_TOKENS = 320
+_DEFAULT_GITHUB_OVERLAP_TOKENS = 40
+_DEFAULT_PDF_MAX_TOKENS = 280
+_DEFAULT_PDF_OVERLAP_TOKENS = 35
+_DEFAULT_RESUME_ENTITY_MAX_TOKENS = 360
+_DEFAULT_RESUME_ENTITY_OVERLAP_TOKENS = 35
+_MIN_PDF_SECTION_TOKENS = 35
 
 _MIN_FALLBACK_WORD_LENGTH = 3
 _FALLBACK_UNSEEN_WORD_RATIO = 0.45
@@ -106,8 +109,8 @@ class ResumeChunkingStrategy(ChunkingStrategy):
         fallback_overlap_tokens: int = _DEFAULT_PDF_OVERLAP_TOKENS,
         min_unseen_word_ratio: float = _FALLBACK_UNSEEN_WORD_RATIO,
         now_provider: Callable[[], datetime] | None = None,
-        entity_max_tokens: int = 600,
-        entity_overlap_tokens: int = 80,
+        entity_max_tokens: int = _DEFAULT_RESUME_ENTITY_MAX_TOKENS,
+        entity_overlap_tokens: int = _DEFAULT_RESUME_ENTITY_OVERLAP_TOKENS,
         max_tokens: int | None = None,
         overlap_tokens: int | None = None,
     ) -> None:
@@ -129,18 +132,22 @@ class ResumeChunkingStrategy(ChunkingStrategy):
         sanitized_pages: list[ParsedPage] | None = None,
     ) -> list[ChunkPayload]:
         """Build structured summary, experience, project, education, and fallback resume chunks."""
-        chunks: list[ChunkPayload] = []
+        raw_entities: list[ChunkPayload] = []
 
         summary_chunk = self._build_summary_chunk(profile, has_pages=bool(sanitized_pages))
         if summary_chunk is not None:
-            chunks.append(summary_chunk)
+            raw_entities.append(summary_chunk)
 
-        chunks.extend(self._build_experience_chunks(profile.experience))
-        chunks.extend(self._build_project_chunks(profile.projects))
+        raw_entities.extend(self._build_experience_chunks(profile.experience))
+        raw_entities.extend(self._build_project_chunks(profile.projects))
 
         education_chunk = self._build_education_chunk(profile)
         if education_chunk is not None:
-            chunks.append(education_chunk)
+            raw_entities.append(education_chunk)
+
+        chunks: list[ChunkPayload] = []
+        for entity_payload in raw_entities:
+            chunks.extend(self._window_resume_payload(entity_payload))
 
         if sanitized_pages:
             chunks.extend(self._build_fallback_page_chunks(sanitized_pages, chunks))
@@ -438,8 +445,41 @@ class GitHubMarkdownChunkingStrategy(ChunkingStrategy):
         return chunks
 
 
+def _coalesce_micro_sections(
+    sections: list[str],
+    *,
+    min_tokens: int,
+    max_tokens: int,
+) -> list[str]:
+    """Merge tiny title/header sections with an adjacent section when they fit within `max_tokens`."""
+    if len(sections) <= 1:
+        return sections
+
+    merged: list[str] = []
+    pending = ""
+    for section in sections:
+        candidate = f"{pending}\n\n{section}".strip() if pending else section
+        if estimate_tokens(candidate) < min_tokens:
+            pending = candidate
+            continue
+        if pending and estimate_tokens(candidate) > max_tokens:
+            merged.append(pending)
+            pending = ""
+            merged.append(section)
+        else:
+            merged.append(candidate)
+            pending = ""
+
+    if pending:
+        if merged and estimate_tokens(f"{merged[-1]}\n\n{pending}") <= max_tokens:
+            merged[-1] = f"{merged[-1]}\n\n{pending}"
+        else:
+            merged.append(pending)
+    return merged
+
+
 class PdfPagesChunkingStrategy(ChunkingStrategy):
-    """Strategy 4: Build page-preserving PDF chunks (~450 tokens max, 80-token overlap)."""
+    """Strategy 4: Build page-preserving PDF chunks (~280 tokens max, 35-token overlap)."""
 
     def __init__(
         self,
@@ -464,7 +504,17 @@ class PdfPagesChunkingStrategy(ChunkingStrategy):
                 continue
 
             section_label = f"{doc_title}, p.{page.page_number}"
-            for _, section_body in split_markdown_sections(page.text):
+            raw_sections = [
+                section_body
+                for _, section_body in split_markdown_sections(page.text)
+                if section_body.strip()
+            ]
+            sections = _coalesce_micro_sections(
+                raw_sections,
+                min_tokens=min(_MIN_PDF_SECTION_TOKENS, self.max_tokens),
+                max_tokens=self.max_tokens,
+            )
+            for section_body in sections:
                 windowed_parts = window_blocks(
                     section_body,
                     max_tokens=self.max_tokens,

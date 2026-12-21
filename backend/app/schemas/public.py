@@ -6,6 +6,14 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 ChatScope = Literal["all", "resume_insights", "github", "papers"]
+ChatRole = Literal["user", "assistant"]
+
+
+class ChatHistoryMessage(BaseModel):
+    """Single prior conversation turn sent for bounded multi-turn context."""
+
+    role: ChatRole
+    content: str = Field(..., min_length=1, max_length=2000)
 
 
 class PublicDocumentItem(BaseModel):
@@ -36,6 +44,7 @@ class PublicChatRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     scope: ChatScope = "all"
     session_id: str | None = Field(default=None, max_length=128)
+    history: list[ChatHistoryMessage] = Field(default_factory=list, max_length=12)
 
 
 class CitationInfo(BaseModel):

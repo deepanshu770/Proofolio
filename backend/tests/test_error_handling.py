@@ -5,6 +5,7 @@ import types as py_types
 import uuid
 
 import httpx
+import httpx2
 import pymupdf
 import pytest
 from botocore.exceptions import ClientError
@@ -21,6 +22,7 @@ from app.core.database import get_db
 from app.core.error_handlers import register_exception_handlers
 from app.core.exceptions import ConflictError
 from app.models.document import Document
+from app.schemas.public import ChatHistoryMessage
 from app.services import chat, ingestion
 from app.services.gemini import GeminiService
 from app.services.github_sync import GitHubSyncError, GitHubSyncService
@@ -399,3 +401,183 @@ async def test_ingestion_marks_document_failed_on_unexpected_exception(
     assert doc_row.status == "failed"
     assert doc_row.error_message == "Unexpected processing error. Please retry or re-upload the document."
     assert "ZeroDivisionError" not in (doc_row.error_message or "")
+
+
+async def test_chat_stream_reports_free_tier_unavailable_and_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When Gemini models fail with 429/503/httpx2.ReadTimeout, emit free-tier error and stop."""
+    cand_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    chunk_id = uuid.uuid4()
+
+    class _FakeRedis:
+        async def get(self, key: str) -> str | None:
+            return None
+
+        async def set(self, key: str, val: str, ex: int | None = None) -> None:
+            return None
+
+    class _DummySessionCtx:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return None
+
+    async def _fake_retrieve(**kwargs):
+        return [
+            RetrievedChunk(
+                chunk_id=chunk_id,
+                document_id=doc_id,
+                source_type="resume",
+                section_label="Resume: Education",
+                page_number=1,
+                content="MCA at MANIT Bhopal.",
+                source_url=None,
+                cosine_similarity=0.91,
+                lexical_rank=0.4,
+                rrf_score=0.02,
+            )
+        ]
+
+    monkeypatch.setattr(chat, "AsyncSessionLocal", lambda: _DummySessionCtx())
+    monkeypatch.setattr(chat, "hybrid_retrieve", _fake_retrieve)
+
+    for exc, expected_code in (
+        (httpx2.ReadTimeout("slow"), "gateway_timeout"),
+        (APIError(429, {"error": {"message": "Free tier quota exceeded"}}), "ai_rate_limited"),
+        (APIError(503, {"error": {"message": "High demand"}}), "ai_service_unavailable"),
+    ):
+        class _FailingGemini(GeminiService):
+            def __init__(self, failure: Exception = exc) -> None:
+                super().__init__(client=py_types.SimpleNamespace())
+                self._failure = failure
+
+            async def stream_grounded_chat(self, system_prompt: str, user_prompt: str):
+                raise self._failure
+                yield ""  # pragma: no cover
+
+        frames = [
+            frame
+            async for frame in chat.stream_rag_chat_events(
+                candidate_id=cand_id,
+                index_version=1,
+                query="What is the education?",
+                gemini_service=_FailingGemini(),
+                redis_client=_FakeRedis(),  # type: ignore[arg-type]
+                log_analytics=False,
+            )
+        ]
+
+        parsed = []
+        for block in frames:
+            ev = ""
+            data = ""
+            for line in block.strip().splitlines():
+                if line.startswith("event:"):
+                    ev = line.split(":", 1)[1].strip()
+                elif line.startswith("data:"):
+                    data = line.split(":", 1)[1].strip()
+            if ev and data:
+                parsed.append((ev, json.loads(data)))
+
+        assert [name for name, _ in parsed] == ["citations", "error", "done"]
+        err_payload = parsed[1][1]
+        assert err_payload["code"] == expected_code
+        assert err_payload["partial"] is False
+        assert "free-tier" in err_payload["message"].lower()
+        assert "not responding" in err_payload["message"].lower()
+        assert parsed[2][1]["answered"] is False
+
+
+async def test_chat_stream_passes_bounded_history_and_retrieves_with_latest_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-turn history is compacted and prompted, while retrieval uses only the latest query."""
+    cand_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    chunk_id = uuid.uuid4()
+    seen_retrieval_queries: list[str] = []
+    seen_prompts: list[str] = []
+    store: dict[str, str] = {}
+
+    class _FakeRedis:
+        async def get(self, key: str) -> str | None:
+            return store.get(key)
+
+        async def set(self, key: str, val: str, ex: int | None = None) -> None:
+            store[key] = val
+
+    class _DummySessionCtx:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return None
+
+    async def _fake_retrieve(**kwargs):
+        seen_retrieval_queries.append(kwargs["query"])
+        return [
+            RetrievedChunk(
+                chunk_id=chunk_id,
+                document_id=doc_id,
+                source_type="github_markdown",
+                section_label="GitHub: ada/PrimeDeal/README.md",
+                page_number=None,
+                content="PrimeDeal uses Terraform, AWS EC2, RDS MySQL, and GitHub Actions.",
+                source_url="https://github.com/ada/PrimeDeal",
+                cosine_similarity=0.89,
+                lexical_rank=0.6,
+                rrf_score=0.03,
+            )
+        ]
+
+    class _CapturingGemini(GeminiService):
+        def __init__(self) -> None:
+            super().__init__(client=py_types.SimpleNamespace())
+
+        async def stream_grounded_chat(self, system_prompt: str, user_prompt: str):
+            seen_prompts.append(user_prompt)
+            yield "PrimeDeal deploys on AWS EC2 and RDS [C1]."
+
+    monkeypatch.setattr(chat, "AsyncSessionLocal", lambda: _DummySessionCtx())
+    monkeypatch.setattr(chat, "hybrid_retrieve", _fake_retrieve)
+
+    long_history = [
+        ChatHistoryMessage(role="user", content=f"Turn {i} " + ("detail " * 80))
+        if i % 2 == 0
+        else ChatHistoryMessage(role="assistant", content=f"Reply {i} [C1] " + ("info " * 80))
+        for i in range(10)
+    ]
+
+    frames = [
+        frame
+        async for frame in chat.stream_rag_chat_events(
+            candidate_id=cand_id,
+            index_version=1,
+            query="What AWS services does it use?",
+            history=long_history,
+            gemini_service=_CapturingGemini(),
+            redis_client=_FakeRedis(),  # type: ignore[arg-type]
+            log_analytics=False,
+        )
+    ]
+
+    assert seen_retrieval_queries == ["What AWS services does it use?"]
+    assert len(seen_prompts) == 1
+    prompt = seen_prompts[0]
+    assert "[CONVERSATION_HISTORY]" in prompt
+    assert "Turn 0" not in prompt
+    assert "Reply 9" in prompt
+    assert "[C1]" not in prompt.split("[CONVERSATION_HISTORY]")[1].split("[/CONVERSATION_HISTORY]")[0]
+    assert len(prompt.split("[CONVERSATION_HISTORY]")[1].split("[/CONVERSATION_HISTORY]")[0]) <= (
+        chat.MAX_HISTORY_TOTAL_CHARS + 200
+    )
+    assert any('"answered": true' in f for f in frames)
+
+    key_no_hist = chat.build_chat_cache_key(cand_id, 1, "all", "What AWS services does it use?")
+    key_with_hist = chat.build_chat_cache_key(
+        cand_id, 1, "all", "What AWS services does it use?", long_history
+    )
+    assert key_no_hist != key_with_hist

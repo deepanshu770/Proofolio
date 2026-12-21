@@ -1,5 +1,10 @@
 export type ChatScope = "all" | "resume_insights" | "github" | "papers";
 
+export interface ChatHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface LinksSchema {
   github_url?: string | null;
   linkedin_url?: string | null;

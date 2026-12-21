@@ -1,11 +1,15 @@
 """Ingestion-specific exceptions and sanitized user-facing error formatting."""
 
-import httpx
 from botocore.exceptions import BotoCoreError, ClientError
 from google.genai.errors import APIError
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.exceptions import AppError, ConflictError
+from app.core.exceptions import (
+    HTTP_CLIENT_EXCEPTIONS,
+    TIMEOUT_EXCEPTIONS,
+    AppError,
+    ConflictError,
+)
 
 MAX_ERROR_MESSAGE_LENGTH = 1000
 
@@ -15,7 +19,7 @@ EXPECTED_INGESTION_ERRORS = (
     BotoCoreError,
     ClientError,
     SQLAlchemyError,
-    httpx.HTTPError,
+    *HTTP_CLIENT_EXCEPTIONS,
     TimeoutError,
     LookupError,
     ValueError,
@@ -38,7 +42,7 @@ def format_ingestion_error_message(error: Exception) -> str:
         status_code = getattr(error, "code", None)
         code_suffix = f" ({status_code})" if status_code is not None else ""
         return f"AI provider error{code_suffix} during document processing. Please retry."
-    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+    if isinstance(error, TIMEOUT_EXCEPTIONS):
         return "Document processing timed out while contacting an upstream service. Please retry."
     if isinstance(error, (BotoCoreError, ClientError)):
         return "Document storage transfer failed. Please retry."

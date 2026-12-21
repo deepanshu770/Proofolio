@@ -5,7 +5,7 @@ import { Loader2, Send, Sparkles } from "lucide-react";
 
 import { getErrorMessage, isAbortError } from "@/lib/api-error";
 import { streamRagChat } from "@/lib/sse";
-import type { ChatScope, CitationInfo } from "@/lib/types";
+import type { ChatHistoryMessage, ChatScope, CitationInfo } from "@/lib/types";
 
 interface RagChatPanelProps {
   endpointUrl: string;
@@ -21,6 +21,7 @@ interface ChatMessage {
   content: string;
   citations?: Record<string, CitationInfo>;
   meta?: { latencyMs: number; cacheHit: boolean; answered: boolean };
+  isError?: boolean;
 }
 
 const SCOPE_OPTIONS: { value: ChatScope; label: string }[] = [
@@ -29,6 +30,9 @@ const SCOPE_OPTIONS: { value: ChatScope; label: string }[] = [
   { value: "github", label: "GitHub Docs" },
   { value: "papers", label: "Research & Papers" },
 ];
+
+const MAX_HISTORY_TURNS = 6;
+const MAX_HISTORY_MSG_CHARS = 450;
 
 export function RagChatPanel({
   endpointUrl,
@@ -44,6 +48,8 @@ export function RagChatPanel({
   const [isStreaming, setIsStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const msgSeqRef = useRef(0);
   const storageKey = `prooffolio:chat:${endpointUrl}`;
 
@@ -94,9 +100,24 @@ export function RagChatPanel({
     }
   }, [hydrated, isStreaming, storageKey, scope, input, messages]);
 
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
   const sendQuery = async (queryText: string) => {
     const trimmed = queryText.trim();
     if (!trimmed || isStreaming) return;
+    stickToBottomRef.current = true;
+
+    const historyPayload: ChatHistoryMessage[] = messages
+      .filter((m) => !m.isError && Boolean(m.content.trim()))
+      .slice(-MAX_HISTORY_TURNS)
+      .map((m) => ({
+        role: m.role,
+        content: m.content.trim().slice(0, MAX_HISTORY_MSG_CHARS),
+      }));
 
     setErrorMsg(null);
     setInput("");
@@ -153,6 +174,7 @@ export function RagChatPanel({
           },
         },
         controller.signal,
+        historyPayload,
       );
     } catch (err) {
       if (isAbortError(err)) {
@@ -161,12 +183,17 @@ export function RagChatPanel({
         );
         return;
       }
-      const msg = getErrorMessage(err, "Failed to stream answer.");
+      const msg = getErrorMessage(
+        err,
+        "Gemini model is not responding due to free-tier limits. Stopping response — please try again shortly.",
+      );
       setErrorMsg(msg);
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantMsgId && !m.content
-            ? { ...m, content: "Unable to complete response." }
+          m.id === assistantMsgId
+            ? m.content
+              ? { ...m, isError: true }
+              : { ...m, content: msg, isError: true }
             : m,
         ),
       );
@@ -205,8 +232,8 @@ export function RagChatPanel({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--rule)] bg-[var(--card)]">
-      <div className="border-b border-[var(--rule)] bg-[var(--surface-low)] px-5 py-4">
+    <div className="flex max-h-[calc(100dvh-6.5rem)] flex-col overflow-hidden rounded-2xl border border-[var(--rule)] bg-[var(--card)] lg:max-h-[calc(100dvh-7rem)]">
+      <div className="shrink-0 border-b border-[var(--rule)] bg-[var(--surface-low)] px-5 py-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="font-serif text-xl font-normal leading-tight tracking-[-0.015em] text-[var(--ink)]">
@@ -242,7 +269,14 @@ export function RagChatPanel({
         </div>
       </div>
 
-      <div className="min-h-[320px] max-h-[540px] flex-1 space-y-4 overflow-y-auto p-5">
+      <div
+        ref={messagesContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5"
+      >
         {messages.length === 0 ? (
           <div className="space-y-3">
             <p className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
@@ -268,7 +302,9 @@ export function RagChatPanel({
               className={`text-sm leading-relaxed ${
                 msg.role === "user"
                   ? "ml-6 rounded-2xl rounded-tr-sm bg-[var(--ink)] px-4 py-3 text-[var(--paper)]"
-                  : "mr-2 rounded-2xl rounded-tl-sm border border-[var(--rule)] bg-[var(--paper)] px-4 py-3.5 text-[var(--ink)]"
+                  : msg.isError
+                    ? "mr-2 rounded-2xl rounded-tl-sm border border-[var(--error-ink)]/35 bg-[var(--error-bg)] px-4 py-3.5 text-[var(--error-ink)]"
+                    : "mr-2 rounded-2xl rounded-tl-sm border border-[var(--rule)] bg-[var(--paper)] px-4 py-3.5 text-[var(--ink)]"
               }`}
             >
               {msg.role === "user" ? (
@@ -308,7 +344,7 @@ export function RagChatPanel({
       {errorMsg && (
         <div
           role="alert"
-          className="border-t border-[var(--error-ink)]/25 bg-[var(--error-bg)] px-5 py-2.5 text-xs text-[var(--error-ink)]"
+          className="shrink-0 border-t border-[var(--error-ink)]/25 bg-[var(--error-bg)] px-5 py-2.5 text-xs text-[var(--error-ink)]"
         >
           {errorMsg}
         </div>
@@ -319,7 +355,7 @@ export function RagChatPanel({
           e.preventDefault();
           void sendQuery(input);
         }}
-        className="flex items-center gap-2 border-t border-[var(--rule)] bg-[var(--surface-low)] p-3.5"
+        className="flex shrink-0 items-center gap-2 border-t border-[var(--rule)] bg-[var(--surface-low)] p-3.5"
       >
         <input
           type="text"

@@ -450,8 +450,8 @@ locals {
     NEXT_PUBLIC_API_URL    = local.public_url
     S3_BUCKET_NAME         = aws_s3_bucket.docs.bucket
     AWS_REGION             = var.aws_region
-    GEMINI_MAIN_MODEL      = "gemini-3.8-flash"
-    GEMINI_FAST_MODEL      = "gemini-3.5-flash-lite"
+    GEMINI_MAIN_MODEL      = "gemini-3.5-flash-lite"
+    GEMINI_FAST_MODEL      = "gemini-3.1-flash-lite"
     GEMINI_EMBEDDING_MODEL = "gemini-embedding-2"
     LANGFUSE_ENABLED       = var.langfuse_enabled ? "true" : "false"
     LANGFUSE_BASE_URL      = var.langfuse_base_url

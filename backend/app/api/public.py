@@ -56,6 +56,7 @@ async def public_rag_chat(
         index_version=candidate.index_version,
         query=payload.query,
         scope=payload.scope,
+        history=payload.history,
         session_id=payload.session_id,
         gemini_service=gemini,
         redis_client=redis,

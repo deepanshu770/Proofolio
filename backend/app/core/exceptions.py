@@ -2,6 +2,24 @@
 
 from typing import Any
 
+import httpx
+
+try:
+    import httpx2
+
+    TIMEOUT_EXCEPTIONS: tuple[type[Exception], ...] = (
+        TimeoutError,
+        httpx.TimeoutException,
+        httpx2.TimeoutException,
+    )
+    HTTP_CLIENT_EXCEPTIONS: tuple[type[Exception], ...] = (
+        httpx.HTTPError,
+        httpx2.HTTPError,
+    )
+except ImportError:
+    TIMEOUT_EXCEPTIONS = (TimeoutError, httpx.TimeoutException)
+    HTTP_CLIENT_EXCEPTIONS = (httpx.HTTPError,)
+
 
 class AppError(Exception):
     """Base application error separating client-safe messages from internal details."""

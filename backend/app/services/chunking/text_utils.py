@@ -269,12 +269,26 @@ def collect_overlap_blocks(
 
 
 def window_blocks(text: str, max_tokens: int, overlap_tokens: int) -> list[str]:
-    """Pack atomic blocks into chunks of at most `max_tokens` with trailing block overlap."""
-    atomic_blocks = [
-        part
-        for block in split_atomic_blocks(text)
-        for part in split_long_plain_block(block, max_tokens, overlap_tokens)
-    ]
+    """Pack atomic blocks into chunks of at most `max_tokens` with bounded trailing overlap."""
+    effective_overlap = max(0, min(overlap_tokens, max(0, max_tokens // 3)))
+    prose_split_budget = (
+        max(20, max_tokens - effective_overlap)
+        if 0 < effective_overlap < max_tokens
+        else max_tokens
+    )
+
+    atomic_blocks: list[tuple[str, bool]] = []
+    for block in split_atomic_blocks(text):
+        is_fence = bool(_CODE_FENCE_PATTERN.match(block.lstrip()))
+        if estimate_tokens(block) <= max_tokens:
+            atomic_blocks.append((block, is_fence))
+        elif is_fence:
+            for part in _split_code_fence(block, max_tokens, effective_overlap):
+                atomic_blocks.append((part, True))
+        else:
+            for part in split_long_plain_block(block, prose_split_budget, 0):
+                atomic_blocks.append((part, False))
+
     if not atomic_blocks:
         return []
 
@@ -282,15 +296,21 @@ def window_blocks(text: str, max_tokens: int, overlap_tokens: int) -> list[str]:
     current_blocks: list[str] = []
     current_tokens = 0
 
-    for block in atomic_blocks:
+    for block, is_fence in atomic_blocks:
         block_tokens = estimate_tokens(block)
         if current_blocks and current_tokens + block_tokens > max_tokens:
             chunks.append("\n\n".join(current_blocks))
-            overlap_blocks, overlap_token_total = collect_overlap_blocks(current_blocks, overlap_tokens)
-            if overlap_token_total + block_tokens <= max_tokens:
-                current_blocks, current_tokens = overlap_blocks, overlap_token_total
-            else:
+            if is_fence:
+                # Code fence splits already carry internal line overlap; avoid repeating prose/code outside.
                 current_blocks, current_tokens = [], 0
+            else:
+                overlap_blocks, overlap_token_total = collect_overlap_blocks(
+                    current_blocks, effective_overlap
+                )
+                if overlap_token_total + block_tokens <= max_tokens:
+                    current_blocks, current_tokens = overlap_blocks, overlap_token_total
+                else:
+                    current_blocks, current_tokens = [], 0
 
         current_blocks.append(block)
         current_tokens += block_tokens

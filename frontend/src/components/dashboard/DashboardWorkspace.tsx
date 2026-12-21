@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   Database,
@@ -9,10 +9,12 @@ import {
   FileText,
   Loader2,
   MessageSquareText,
+  RotateCcw,
   UserCheck,
 } from "lucide-react";
 
 import { EditorialHeader } from "@/components/EditorialHeader";
+import { fetchJson, getErrorMessage, isAbortError } from "@/lib/api-error";
 import type {
   CandidateAnalyticsResponse,
   CandidateMeResponse,
@@ -89,19 +91,16 @@ export function DashboardWorkspace({
   const [partialWarning, setPartialWarning] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
-  const loadCore = useCallback(async () => {
+  const loadAll = useCallback(async (signal?: AbortSignal) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
-      const [meRes, docsRes, insRes] = await Promise.all([
-        fetch("/api/backend/candidate/me", { cache: "no-store" }),
-        fetch("/api/backend/candidate/documents", { cache: "no-store" }),
-        fetch("/api/backend/candidate/insights", { cache: "no-store" }),
-      ]);
-      if (!meRes.ok) {
-        throw new Error(`Unable to load candidate profile (${meRes.status})`);
-      }
-      setMe((await meRes.json()) as CandidateMeResponse);
-      if (docsRes.ok) setDocuments((await docsRes.json()) as DocumentResponse[]);
-      if (insRes.ok) setInsights((await insRes.json()) as CareerInsightResponse[]);
+      const meData = await fetchJson<CandidateMeResponse>("/api/backend/candidate/me", {
+        cache: "no-store",
+        signal,
+        fallbackError: "Unable to load candidate profile.",
+      });
+      setMe(meData);
       setErrorMsg(null);
 
       const [docsResult, insResult, anaResult] = await Promise.allSettled([
@@ -156,10 +155,11 @@ export function DashboardWorkspace({
 
   const loadAnalytics = useCallback(async () => {
     try {
-      const anaRes = await fetch("/api/backend/candidate/analytics", { cache: "no-store" });
-      if (anaRes.ok) {
-        setAnalytics((await anaRes.json()) as CandidateAnalyticsResponse);
-      }
+      const anaData = await fetchJson<CandidateAnalyticsResponse>("/api/backend/candidate/analytics", {
+        cache: "no-store",
+        fallbackError: "Unable to load analytics.",
+      });
+      setAnalytics(anaData);
     } catch {
       // ignore non-critical analytics refresh error
     }
@@ -168,10 +168,13 @@ export function DashboardWorkspace({
   useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadCore();
+      void loadAll(controller.signal);
     }, 0);
-    return () => window.clearTimeout(timer);
-  }, [loadCore]);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadAll]);
 
   useEffect(() => {
     if (activeTab !== "sandbox") return;
@@ -192,10 +195,10 @@ export function DashboardWorkspace({
     const hasPending = documents.some((d) => d.status === "queued" || d.status === "parsing");
     if (!hasPending) return;
     const timer = setInterval(() => {
-      void loadCore();
+      void loadAll();
     }, 2500);
     return () => clearInterval(timer);
-  }, [documents, loadCore]);
+  }, [documents, loadAll]);
 
   const handleSelectTab = (tabId: DashboardTabId) => {
     setActiveTab(tabId);
@@ -380,7 +383,7 @@ export function DashboardWorkspace({
                   setLoading(true);
                   void loadAll();
                 }}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-ledger-ink/15 bg-ledger-surface px-3 py-1.5 text-xs font-semibold text-ledger-ink hover:bg-ledger-low"
+                className="btn-pill-line mt-4 px-3 py-1.5 text-xs"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Retry
@@ -391,7 +394,7 @@ export function DashboardWorkspace({
               {partialWarning && (
                 <div
                   role="alert"
-                  className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-ledger-warn/30 bg-ledger-warn/10 px-4 py-2.5 text-xs text-ledger-ink"
+                  className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_srgb,var(--warn-ink)_30%,transparent)] bg-[color-mix(in_srgb,var(--warn-ink)_10%,var(--card))] px-4 py-2.5 text-xs text-[var(--ink)]"
                 >
                   <span>{partialWarning}</span>
                   <button
@@ -411,11 +414,11 @@ export function DashboardWorkspace({
                 <SourcesManagerTab
                   documents={documents}
                   projectNames={projectNames}
-                  onRefresh={loadCore}
+                  onRefresh={loadAll}
                 />
               )}
               {activeTab === "insights" && (
-                <InsightsStudioTab insights={insights} onRefresh={loadCore} />
+                <InsightsStudioTab insights={insights} onRefresh={loadAll} />
               )}
               {activeTab === "sandbox" && <SandboxAnalyticsTab analytics={analytics} />}
             </>

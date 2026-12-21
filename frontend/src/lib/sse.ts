@@ -1,5 +1,5 @@
 import { ApiClientError, apiRequest } from "@/lib/api-error";
-import type { ChatDoneEvent, ChatScope, CitationInfo } from "@/lib/types";
+import type { ChatDoneEvent, ChatHistoryMessage, ChatScope, CitationInfo } from "@/lib/types";
 
 export interface StreamSseCallbacks {
   onCitations: (citations: Record<string, CitationInfo>) => void;
@@ -30,11 +30,12 @@ export async function streamRagChat(
   scope: ChatScope,
   callbacks: StreamSseCallbacks,
   signal?: AbortSignal,
+  history: ChatHistoryMessage[] = [],
 ): Promise<void> {
   const response = await apiRequest(endpointUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, scope }),
+    body: JSON.stringify(history.length > 0 ? { query, scope, history } : { query, scope }),
     signal,
     fallbackError: "Chat request failed.",
   });
@@ -97,10 +98,14 @@ export async function streamRagChat(
     }
   };
 
+  let streamCompleted = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        streamCompleted = true;
+        break;
+      }
 
       buffer += decoder.decode(value, { stream: true });
       const parts = buffer.split("\n\n");
@@ -114,6 +119,9 @@ export async function streamRagChat(
       processBlock(buffer);
     }
   } finally {
+    if (!streamCompleted) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }

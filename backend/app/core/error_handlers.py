@@ -2,7 +2,6 @@
 
 from typing import Any
 
-import httpx
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -10,7 +9,7 @@ from fastapi.responses import JSONResponse
 from google.genai.errors import APIError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.core.exceptions import AppError
+from app.core.exceptions import TIMEOUT_EXCEPTIONS, AppError
 from app.core.logging import get_logger, get_request_context
 from app.schemas.error import ErrorDetail, ErrorResponse, ValidationErrorItem
 
@@ -165,13 +164,13 @@ async def _handle_gemini_api_error(request: Request, exc: APIError) -> JSONRespo
             request=request,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             code="ai_rate_limited",
-            message="AI service is temporarily rate-limited. Please try again shortly.",
+            message="Gemini model is not responding due to free-tier rate limits. Please try again shortly.",
         )
     return _build_error_response(
         request=request,
         status_code=status.HTTP_502_BAD_GATEWAY,
         code="ai_service_unavailable",
-        message="AI service is temporarily unavailable. Please try again.",
+        message="Gemini model is not responding due to free-tier availability limits. Please try again shortly.",
     )
 
 
@@ -258,8 +257,8 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(HTTPException, _handle_http_exception)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _handle_validation_error)  # type: ignore[arg-type]
     app.add_exception_handler(APIError, _handle_gemini_api_error)  # type: ignore[arg-type]
-    app.add_exception_handler(TimeoutError, _handle_timeout_error)
-    app.add_exception_handler(httpx.TimeoutException, _handle_timeout_error)
+    for timeout_exc in TIMEOUT_EXCEPTIONS:
+        app.add_exception_handler(timeout_exc, _handle_timeout_error)
     app.add_exception_handler(BotoCoreError, _handle_storage_error)
     app.add_exception_handler(ClientError, _handle_storage_error)
     app.add_exception_handler(SQLAlchemyError, _handle_database_error)  # type: ignore[arg-type]

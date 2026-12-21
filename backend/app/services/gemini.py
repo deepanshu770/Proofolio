@@ -5,14 +5,13 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-import httpx
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ExternalServiceError
+from app.core.exceptions import TIMEOUT_EXCEPTIONS, ExternalServiceError
 from app.core.llm_telemetry import (
     LLMEmbeddingObserver,
     observe_llm_embedding,
@@ -23,7 +22,7 @@ from app.schemas.jd import JDFitResponse, JDRequirementsExtraction
 from app.schemas.portfolio import CandidatePortfolioSchema
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
-_TIMEOUT_EXCEPTIONS = (TimeoutError, httpx.TimeoutException)
+_TIMEOUT_EXCEPTIONS = TIMEOUT_EXCEPTIONS
 
 RESUME_EXTRACTION_SYSTEM_PROMPT = (
     "You are a strict, factual resume parser. Extract structured portfolio fields "
@@ -121,7 +120,7 @@ class GeminiService:
                 raise GeminiServiceError("GEMINI_API_KEY is not configured.")
             self._client = genai.Client(
                 api_key=self._settings.GEMINI_API_KEY,
-                http_options=types.HttpOptions(timeout=30_000),
+                http_options=types.HttpOptions(timeout=15_000),
             )
         return self._client
 

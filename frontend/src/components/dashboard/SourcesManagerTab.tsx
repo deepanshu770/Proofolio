@@ -493,11 +493,7 @@ export function SourcesManagerTab({
                           type="button"
                           disabled={deletingDocId === doc.id}
                           onClick={() => void handleDeleteDoc(doc.id)}
-<<<<<<< HEAD
                           className="rounded-lg p-1.5 text-[var(--soft)] transition-colors hover:bg-[var(--error-bg)] hover:text-[var(--error-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
-=======
-                          className="rounded-md p-1.5 text-ledger-muted hover:bg-ledger-error-bg hover:text-ledger-error disabled:opacity-50"
->>>>>>> cleaning
                           aria-label={`Delete ${doc.title}`}
                         >
                           {deletingDocId === doc.id ? (

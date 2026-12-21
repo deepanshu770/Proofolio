@@ -2,6 +2,7 @@
 
 import types as py_types
 
+import httpx2
 import pytest
 from google.genai.errors import APIError
 
@@ -188,3 +189,35 @@ async def test_embed_query_does_not_retry_non_retryable_error_and_stops_after_on
     with pytest.raises(APIError):
         await GeminiService(client=client_503).embed_query("distributed cache")
     assert attempts_503 == 2
+
+
+async def test_stream_grounded_chat_falls_back_on_httpx2_read_timeout() -> None:
+    """When GEMINI_MAIN_MODEL raises httpx2.ReadTimeout, stream falls back to GEMINI_FAST_MODEL."""
+    settings = get_settings()
+    calls: list[str] = []
+
+    async def _generate_content_stream(model: str, contents: str, config):
+        calls.append(model)
+        if model == settings.GEMINI_MAIN_MODEL:
+            raise httpx2.ReadTimeout("timed out reading stream")
+
+        async def _gen():
+            yield py_types.SimpleNamespace(
+                text="Fallback answer [C1].",
+                usage_metadata=py_types.SimpleNamespace(
+                    prompt_token_count=90, candidates_token_count=10
+                ),
+            )
+
+        return _gen()
+
+    fake_client = py_types.SimpleNamespace(
+        aio=py_types.SimpleNamespace(
+            models=py_types.SimpleNamespace(generate_content_stream=_generate_content_stream)
+        )
+    )
+    service = GeminiService(client=fake_client, settings=settings)
+    chunks = [delta async for delta in service.stream_grounded_chat("sys", "usr")]
+
+    assert chunks == ["Fallback answer [C1]."]
+    assert calls == [settings.GEMINI_MAIN_MODEL, settings.GEMINI_FAST_MODEL]

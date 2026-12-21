@@ -304,6 +304,7 @@ async def sandbox_rag_chat(
         index_version=candidate.index_version,
         query=payload.query,
         scope=payload.scope,
+        history=payload.history,
         gemini_service=gemini,
         redis_client=redis,
         log_analytics=False,
