@@ -31,27 +31,4 @@ services:
         value: "768"
       - key: FRONTEND_URL
         value: https://proofolio.duckdns.org
-      - key: DATABASE_URL
-        sync: false
-      - key: REDIS_URL
-        sync: false
-      - key: S3_ENDPOINT_URL
-        sync: false
-      - key: S3_PUBLIC_ENDPOINT_URL
-        sync: false
-      - key: S3_BUCKET_NAME
-        sync: false
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
-      - key: AWS_REGION
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: INTERNAL_API_SECRET
-        sync: false
-      - key: BACKEND_JWT_SECRET
-        sync: false
-      - key: GITHUB_TOKEN_ENCRYPTION_KEY
-        sync: false
+      # Manage sensitive/provider credentials directly in Render Dashboard -> Environment (or an Environment Group)

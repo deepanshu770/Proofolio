@@ -1,8 +1,9 @@
-"""Portable S3 storage client supporting local MinIO and AWS S3 IAM roles."""
+"""Portable S3 storage client supporting local MinIO, Tigris, and AWS S3 IAM roles."""
 
 import asyncio
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlparse
 
 import boto3
 from botocore.client import BaseClient
@@ -11,9 +12,23 @@ from botocore.config import Config
 from app.core.config import get_settings
 
 
+def _resolve_s3_addressing_config(endpoint_url: str, configured_style: str) -> dict[str, str]:
+    """Return boto3 s3 config dict selecting virtual-hosted style for Tigris and path style for MinIO."""
+    if configured_style in ("path", "virtual"):
+        return {"addressing_style": configured_style}
+    if not endpoint_url:
+        return {}
+    hostname = (urlparse(endpoint_url).hostname or "").lower()
+    if hostname in ("t3.storage.dev", "tigris.dev") or hostname.endswith(
+        (".t3.storage.dev", ".tigris.dev")
+    ):
+        return {"addressing_style": "virtual"}
+    return {"addressing_style": "path"}
+
+
 @lru_cache(maxsize=2)
 def _build_s3_client(endpoint_override: str = "") -> BaseClient:
-    """Build a cached boto3 S3 client for MinIO (path-style) or native AWS S3."""
+    """Build a cached boto3 S3 client for MinIO (path-style), Tigris (virtual), or native AWS S3."""
     settings = get_settings()
     endpoint_url = (endpoint_override or settings.S3_ENDPOINT_URL or "").strip()
 
@@ -21,7 +36,7 @@ def _build_s3_client(endpoint_override: str = "") -> BaseClient:
         "region_name": settings.AWS_REGION,
         "config": Config(
             signature_version="s3v4",
-            s3={"addressing_style": "path"} if endpoint_url else {},
+            s3=_resolve_s3_addressing_config(endpoint_url, settings.S3_ADDRESSING_STYLE),
         ),
     }
 

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     S3_ENDPOINT_URL: str | None = ""
     S3_PUBLIC_ENDPOINT_URL: str | None = ""
     S3_BUCKET_NAME: str = "prooffolio-docs"
+    S3_ADDRESSING_STYLE: Literal["auto", "path", "virtual"] = "auto"
     AWS_ACCESS_KEY_ID: str | None = None
     AWS_SECRET_ACCESS_KEY: str | None = None
     AWS_REGION: str = "ap-south-1"
