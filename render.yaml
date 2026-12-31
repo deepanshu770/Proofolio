@@ -28,5 +28,5 @@ services:
       - key: EMBEDDING_DIMENSIONS
         value: "768"
       - key: FRONTEND_URL
-        value: https://proofolio.duckdns.org
+        value: https://www.proofolio.duckdns.org,https://proofolio.duckdns.org
       # Manage sensitive/provider credentials directly in Render Dashboard -> Environment (or an Environment Group)
