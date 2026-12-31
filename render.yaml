@@ -6,7 +6,7 @@ services:
     region: singapore
     rootDir: backend
     dockerfilePath: ./Dockerfile
-    dockerCommand: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"
+    dockerCommand: ./start.sh
     healthCheckPath: /ping
     envVars:
       - key: ENVIRONMENT
@@ -16,8 +16,6 @@ services:
       - key: LOG_FORMAT
         value: json
       - key: OTEL_ENABLED
-        value: "false"
-      - key: LANGFUSE_ENABLED
         value: "false"
       - key: DEV_AUTH_BYPASS
         value: "false"
