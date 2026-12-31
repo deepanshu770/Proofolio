@@ -1,9 +1,11 @@
 import { redirect } from "next/navigation";
 
+import { BackendUnavailableView } from "@/components/BackendUnavailableView";
 import {
   DashboardWorkspace,
   type DashboardTabId,
 } from "@/components/dashboard/DashboardWorkspace";
+import { checkBackendReachable } from "@/lib/backend";
 import { getServerSession } from "@/lib/session";
 
 export async function DashboardPageShell({
@@ -13,7 +15,13 @@ export async function DashboardPageShell({
   initialTab?: DashboardTabId;
   callbackPath?: string;
 }) {
-  const session = await getServerSession();
+  const [backendOnline, session] = await Promise.all([
+    checkBackendReachable(),
+    getServerSession(),
+  ]);
+  if (!backendOnline) {
+    return <BackendUnavailableView currentPath={callbackPath} />;
+  }
   if (!session?.backendJwt) {
     redirect(`/api/auth/signin?callbackUrl=${encodeURIComponent(callbackPath)}`);
   }

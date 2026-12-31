@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { ShieldAlert } from "lucide-react";
 
-import { EditorialFooter } from "@/components/EditorialFooter";
 import { EditorialHeader } from "@/components/EditorialHeader";
 
 export default function PortfolioNotFound() {
@@ -26,8 +25,6 @@ export default function PortfolioNotFound() {
           </Link>
         </main>
       </div>
-
-      <EditorialFooter />
     </div>
   );
 }

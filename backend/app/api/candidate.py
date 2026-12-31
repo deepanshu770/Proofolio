@@ -52,6 +52,7 @@ from app.services.ingestion import (
     ingest_pdf_document,
     ingest_resume_document,
 )
+from app.services.parser import MAX_PDF_SIZE_BYTES, PDFValidationError
 
 __all__ = [
     "get_gemini_service",
@@ -61,6 +62,23 @@ __all__ = [
 ]
 
 router = APIRouter(prefix="/api/candidate", tags=["candidate"])
+
+_UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_PDF_SIZE_BYTES) -> bytes:
+    """Stream an uploaded file in bounded chunks to prevent unbounded RAM buffering."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise PDFValidationError("PDF exceeds maximum allowed size of 15 MB.")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @router.get("/me", response_model=CandidateMeResponse)
@@ -96,7 +114,7 @@ async def upload_resume_pdf(
     file: Annotated[UploadFile, File()],
 ) -> DocumentQueuedResponse:
     """Upload a Resume PDF to S3 and queue structured extraction and chunk embedding."""
-    file_bytes = await file.read()
+    file_bytes = await _read_upload_bounded(file)
     queued, s3_key = await document_service.queue_resume_upload(
         candidate_id=current.candidate_id,
         file_bytes=file_bytes,
@@ -136,7 +154,7 @@ async def upload_supporting_pdf(
     linked_project_name: Annotated[str | None, Form(max_length=255)] = None,
 ) -> DocumentQueuedResponse:
     """Upload a research paper, project report, or architecture PDF to S3 and queue ingestion."""
-    file_bytes = await file.read()
+    file_bytes = await _read_upload_bounded(file)
     queued, s3_key, clean_title = await document_service.queue_supporting_pdf_upload(
         candidate_id=current.candidate_id,
         source_type=source_type,

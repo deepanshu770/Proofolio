@@ -6,6 +6,7 @@ import binascii
 import json
 import re
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -217,7 +218,7 @@ class GitHubSyncService:
 
             branch_data = await _github_get_json(
                 client,
-                f"{self._base_url}/repos/{repo}/branches/{default_branch}",
+                f"{self._base_url}/repos/{repo}/branches/{quote(str(default_branch), safe='')}",
                 headers=headers,
                 context_label=f"fetching branch '{default_branch}' for '{repo}'",
             )

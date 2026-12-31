@@ -45,9 +45,9 @@ export function EditorialFooter({
 
         <div className="mt-8 flex flex-col gap-2 border-t border-[var(--rule)] pt-6 text-xs text-[var(--quiet)] sm:flex-row sm:items-center sm:justify-between">
           <p className="font-mono tracking-[0.01em]">
-            Strict tenant isolation &middot; Every claim cites verified evidence
+            Strict tenant isolation &middot; DeepEval 4.3.7 (60 cases)
           </p>
-          <p>Zero-hallucination Hybrid RAG engine</p>
+          <p>Hybrid pgvector + FTS RAG engine</p>
         </div>
       </div>
     </footer>

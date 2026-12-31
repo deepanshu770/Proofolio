@@ -18,6 +18,7 @@ const SOURCE_LABELS: Record<string, string> = {
   research_paper: "Research Paper",
   project_report: "Project Report",
   architecture_doc: "Architecture Doc",
+  portfolio_inventory: "Portfolio Inventory",
 };
 
 export function CitationDrawer({ citation, onClose }: CitationDrawerProps) {

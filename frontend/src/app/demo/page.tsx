@@ -2,7 +2,6 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
 import { DemoCitationPreview } from "@/components/demo/DemoCitationPreview";
-import { EditorialFooter } from "@/components/EditorialFooter";
 import { EditorialHeader } from "@/components/EditorialHeader";
 import { PortfolioContent } from "@/components/PortfolioContent";
 import type { CitationInfo, PublicPortfolioResponse } from "@/lib/types";
@@ -44,7 +43,7 @@ const SAMPLE_PORTFOLIO: PublicPortfolioResponse = {
         period: "2023 – Present",
         location: "Remote",
         highlights: [
-          "Designed tenant-isolated pgvector HNSW + tsvector hybrid retrieval with 38ms p95 query latency.",
+          "Designed tenant-isolated pgvector HNSW + tsvector hybrid retrieval with 0.65/0.35 RRF fusion.",
           "Built automated prompt-injection sanitization and citation-verification guardrails.",
         ],
         technologies: ["Python", "FastAPI", "PostgreSQL", "Redis"],
@@ -80,7 +79,7 @@ const SAMPLE_CITATION: CitationInfo = {
   section_label: "Hybrid RAG Architecture Whitepaper, p.2",
   page_number: 2,
   excerpt:
-    "Weighted RRF (0.65 cosine + 0.35 BM25 ts_rank_cd) reduced retrieval misses on exact identifiers while preserving semantic recall at 38ms p95.",
+    "Weighted RRF (0.65 cosine + 0.35 lexical ts_rank_cd, k=60) fuses dense and keyword branches, gating refusals when max_cosine < 0.38 and lexical hits == 0.",
   source_url: "https://github.com",
 };
 
@@ -109,8 +108,6 @@ export default function DemoPortfolioPage() {
           <DemoCitationPreview sampleCitation={SAMPLE_CITATION} />
         </main>
       </div>
-
-      <EditorialFooter />
     </div>
   );
 }

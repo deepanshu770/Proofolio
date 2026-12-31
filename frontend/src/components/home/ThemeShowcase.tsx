@@ -162,9 +162,11 @@ export function ThemeShowcase() {
             style={{ borderColor: activePreset.rule }}
           >
             <div>
-              <div className="editorial-serif text-2xl leading-tight">Ada Systems</div>
+              <div className="editorial-serif text-2xl leading-tight">
+                Deepanshu Saini
+              </div>
               <div className="text-xs" style={{ color: activePreset.soft }}>
-                Staff Distributed AI &amp; Backend Engineer
+                Software Engineer &amp; MCA Student • @deepanshu770
               </div>
             </div>
             <span
@@ -175,7 +177,7 @@ export function ThemeShowcase() {
               }}
             >
               <CheckCircle2 className="h-3 w-3" />
-              31 Verified Chunks
+              26 Indexed Chunks
             </span>
           </div>
 
@@ -192,14 +194,14 @@ export function ThemeShowcase() {
                 className="font-mono text-[10px] uppercase tracking-wider"
                 style={{ color: activePreset.soft }}
               >
-                Role Highlight
+                Retrieval Config
               </div>
-              <div className="mt-2 text-sm font-medium">Meridian Cloud Systems</div>
+              <div className="mt-2 text-sm font-medium">Weighted Hybrid RRF</div>
               <p
                 className="mt-1.5 text-xs leading-relaxed"
                 style={{ color: activePreset.soft }}
               >
-                Cut p95 retrieval latency from 290ms to 34ms.
+                0.65 cosine / 0.35 websearch FTS, k=60, 0.38 gate, top-5 chunks.
               </p>
             </div>
 
@@ -230,7 +232,7 @@ export function ThemeShowcase() {
                 </span>
               </div>
               <blockquote className="mt-2 text-xs leading-relaxed">
-                “Added index_version counter so reads stayed lock-free at 34ms.”
+                “Provisioned AWS (us-east-2) infrastructure via Terraform and GitHub Actions CI/CD.”
               </blockquote>
             </div>
           </div>

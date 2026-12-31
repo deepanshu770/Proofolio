@@ -31,8 +31,8 @@ export function DemoCitationPreview({ sampleCitation }: DemoCitationPreviewProps
           your indexed PDFs and GitHub docs.
         </p>
         <div className="mt-5 rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-4 text-sm leading-relaxed text-[var(--ink)]">
-          The candidate lowered hybrid retrieval tail latency to 38ms p95 using weighted RRF over
-          pgvector HNSW and PostgreSQL tsvector{" "}
+          Hybrid retrieval combines pgvector HNSW and PostgreSQL tsvector via weighted RRF
+          (0.65 / 0.35, k=60) with a 0.38 cosine refusal gate{" "}
           <button
             type="button"
             onClick={() => setCitation({ label: "C1", data: sampleCitation })}

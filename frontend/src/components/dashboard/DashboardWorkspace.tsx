@@ -13,8 +13,10 @@ import {
   UserCheck,
 } from "lucide-react";
 
+import { BackendUnavailableView } from "@/components/BackendUnavailableView";
 import { EditorialHeader } from "@/components/EditorialHeader";
 import { fetchJson, getErrorMessage, isAbortError } from "@/lib/api-error";
+import { isBackendUnavailableError } from "@/lib/backend";
 import type {
   CandidateAnalyticsResponse,
   CandidateMeResponse,
@@ -88,6 +90,7 @@ export function DashboardWorkspace({
   const [analytics, setAnalytics] = useState<CandidateAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [partialWarning, setPartialWarning] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
@@ -102,6 +105,7 @@ export function DashboardWorkspace({
       });
       setMe(meData);
       setErrorMsg(null);
+      setBackendUnavailable(false);
 
       const [docsResult, insResult, anaResult] = await Promise.allSettled([
         fetchJson<DocumentResponse[]>("/api/backend/candidate/documents", {
@@ -145,6 +149,7 @@ export function DashboardWorkspace({
       );
     } catch (err) {
       if (!isAbortError(err)) {
+        setBackendUnavailable(isBackendUnavailableError(err));
         setErrorMsg(getErrorMessage(err, "Failed to load dashboard data."));
       }
     } finally {
@@ -273,6 +278,19 @@ export function DashboardWorkspace({
       })}
     </div>
   );
+
+  if (backendUnavailable && !loading && !me) {
+    return (
+      <BackendUnavailableView
+        currentPath="/dashboard"
+        onRetry={() => {
+          setBackendUnavailable(false);
+          setLoading(true);
+          void loadAll();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)]">

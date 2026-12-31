@@ -1,9 +1,10 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { ShieldCheck } from "lucide-react";
 
+import { initSwarmReveal } from "@/lib/swarm-reveal";
 import "./swarm-reveal.css";
 
 interface HomeSwarmControllerProps {
@@ -13,27 +14,24 @@ interface HomeSwarmControllerProps {
 export function HomeSwarmController({ children }: HomeSwarmControllerProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      document.documentElement.classList.remove("is-preparing");
+      return;
+    }
 
-    let cancelled = false;
-    let cleanup: (() => void) | undefined;
-
-    void import("@/lib/swarm-reveal").then(({ initSwarmReveal }) => {
-      if (cancelled || !rootRef.current) return;
-      cleanup = initSwarmReveal(rootRef.current);
-    });
+    const cleanup = initSwarmReveal(root);
 
     return () => {
-      cancelled = true;
-      cleanup?.();
+      cleanup();
+      document.documentElement.classList.remove("is-preparing");
     };
   }, []);
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} data-swarm-root="" className="relative">
       <div
         data-splash-emblem=""
         aria-hidden="true"

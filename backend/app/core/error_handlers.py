@@ -1,5 +1,6 @@
 """Centralized FastAPI exception handlers returning sanitized structured errors."""
 
+import re
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -14,6 +15,7 @@ from app.core.logging import get_logger, get_request_context
 from app.schemas.error import ErrorDetail, ErrorResponse, ValidationErrorItem
 
 logger = get_logger(__name__)
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 _STATUS_TO_CODE: dict[int, str] = {
     status.HTTP_400_BAD_REQUEST: "bad_request",
@@ -30,12 +32,16 @@ _STATUS_TO_CODE: dict[int, str] = {
 
 
 def _current_request_id(request: Request) -> str | None:
-    """Resolve the active request ID from structured logging context or headers."""
+    """Resolve and sanitize the active request ID from context or headers."""
     ctx_id = get_request_context().get("request_id")
-    if isinstance(ctx_id, str) and ctx_id:
+    if isinstance(ctx_id, str) and _SAFE_REQUEST_ID_RE.match(ctx_id):
         return ctx_id
     header_id = request.headers.get("x-request-id")
-    return header_id.strip()[:128] if header_id else None
+    if header_id:
+        candidate = header_id.strip()
+        if _SAFE_REQUEST_ID_RE.match(candidate):
+            return candidate
+    return None
 
 
 def _build_error_response(

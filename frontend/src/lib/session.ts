@@ -10,10 +10,8 @@ const devBypassResponseSchema = z.object({
 });
 
 export function isDevAuthBypassEnabled(): boolean {
-  return (
-    process.env.DEV_AUTH_BYPASS === "true" &&
-    (process.env.ENVIRONMENT || "local") !== "production"
-  );
+  const env = (process.env.ENVIRONMENT || "local").trim().toLowerCase();
+  return process.env.DEV_AUTH_BYPASS === "true" && (env === "local" || env === "development");
 }
 
 /**

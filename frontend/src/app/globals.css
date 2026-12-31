@@ -202,6 +202,17 @@
   }
 }
 
+/* Hide homepage sections before first paint while swarm-reveal prepares DOM (prevents initial render flash) */
+html.is-preparing [data-swarm-root] [data-section] {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.is-preparing [data-swarm-root] [data-section] {
+    visibility: visible;
+  }
+}
+
 /* Zero-hydration theme icon switching */
 .theme-icon-sun {
   display: none;

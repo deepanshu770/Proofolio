@@ -1,6 +1,7 @@
 """Async SQLAlchemy engine, session factory, and PostgreSQL health probe."""
 
 from collections.abc import AsyncGenerator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -18,12 +19,46 @@ class Base(DeclarativeBase):
     """Base SQLAlchemy ORM declarative class shared by all models."""
 
 
+def normalize_asyncpg_database_url(database_url: str) -> str:
+    """Normalize standard PostgreSQL URLs (e.g., Neon) for SQLAlchemy + asyncpg."""
+    url = database_url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+
+    parsed = urlsplit(url)
+    if not parsed.query:
+        return url
+
+    query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    cleaned_pairs: list[tuple[str, str]] = []
+    has_ssl = any(k.lower() == "ssl" for k, _ in query_pairs)
+    ssl_mode_value: str | None = None
+
+    for key, value in query_pairs:
+        lower_key = key.lower()
+        if lower_key == "sslmode":
+            ssl_mode_value = value.strip().lower()
+            continue
+        if lower_key == "channel_binding":
+            # asyncpg does not accept libpq's channel_binding parameter.
+            continue
+        cleaned_pairs.append((key, value))
+
+    if not has_ssl and ssl_mode_value in {"require", "verify-ca", "verify-full"}:
+        cleaned_pairs.append(("ssl", "require"))
+
+    return urlunsplit(parsed._replace(query=urlencode(cleaned_pairs)))
+
+
 def create_engine_from_settings() -> AsyncEngine:
     """Create and configure the async SQLAlchemy engine from current settings."""
     settings = get_settings()
     return create_async_engine(
-        settings.DATABASE_URL,
+        normalize_asyncpg_database_url(settings.DATABASE_URL),
         pool_pre_ping=True,
+        pool_recycle=300,
         pool_size=10,
         max_overflow=20,
     )

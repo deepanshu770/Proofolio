@@ -1,5 +1,6 @@
 """Shared FastAPI dependencies for auth, infrastructure adapters, services, and rate limits."""
 
+import ipaddress
 import time
 import uuid
 from collections.abc import Callable, Coroutine
@@ -133,15 +134,51 @@ def get_redis_dependency() -> aioredis.Redis:
     return get_redis_client()
 
 
+def _parse_ip(raw: str) -> str | None:
+    """Validate and normalize an IPv4/IPv6 address string, returning None if invalid."""
+    try:
+        return str(ipaddress.ip_address(raw.strip()))
+    except ValueError:
+        return None
+
+
+_TRUSTED_PROXY_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_trusted_proxy_peer(peer_ip: str | None) -> bool:
+    """Return True when the direct socket peer is a loopback or RFC1918/ULA proxy IP."""
+    if not peer_ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
+
+
 def _extract_client_ip(request: Request) -> str:
-    """Resolve the originating client IP from `X-Forwarded-For` or socket metadata."""
+    """Resolve client IP safely, trusting rightmost `X-Forwarded-For` only from proxy peers."""
+    peer_host = request.client.host if request.client else None
+    peer_ip = _parse_ip(peer_host) if peer_host else None
+
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first_ip = forwarded.split(",")[0].strip()
-        if first_ip:
-            return first_ip
-    if request.client and request.client.host:
-        return request.client.host
+    if forwarded and _is_trusted_proxy_peer(peer_ip):
+        # Reverse proxies append the real client IP on the right; taking the rightmost
+        # valid entry prevents clients from spoofing the leftmost entry.
+        for raw_part in reversed(forwarded.split(",")):
+            parsed = _parse_ip(raw_part)
+            if parsed is not None:
+                return parsed
+
+    if peer_ip is not None:
+        return peer_ip
     return "unknown"
 
 

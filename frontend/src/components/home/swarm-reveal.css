@@ -32,7 +32,7 @@ header[data-section] > .rv-layer {
   background: rgba(242, 72, 34, 0.62);
   box-shadow: 0 0 3px rgba(242, 72, 34, 0.34);
   opacity: 1;
-  transition: opacity 0.65s ease-out;
+  transition: opacity 0.45s ease-out;
   will-change: width, height, opacity;
 }
 
@@ -62,7 +62,7 @@ header[data-section] > .rv-layer {
   border-radius: 2px;
   will-change: left, top, width, height, opacity;
   opacity: 1;
-  transition: opacity 0.9s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.62s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .rv-box.is-fading {
@@ -229,7 +229,13 @@ header[data-section] > .rv-layer {
   white-space: pre;
 }
 
-/* CSS Custom Highlights API: keeps exact layout box while typing */
+/* Untyped text masking: .rv-pending hides full element pre-typing; ::highlight(rv-untyped) hides remainder mid-typing */
+.rv-pending,
+.rv-pending * {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+}
+
 ::highlight(rv-untyped) {
   color: transparent;
   background-color: transparent;
@@ -247,7 +253,7 @@ header[data-section] > .rv-layer {
 }
 
 .rv-arrive {
-  animation: rv-arrive-in 0.24s ease-out both;
+  animation: rv-arrive-in 0.18s ease-out both;
 }
 
 @keyframes rv-arrive-in {
@@ -315,7 +321,7 @@ header[data-section] > .rv-layer {
 }
 
 .swarm-active [data-highlight="sweep"] {
-  transition: background-size 0.44s cubic-bezier(0.33, 1, 0.68, 1);
+  transition: background-size 0.32s cubic-bezier(0.33, 1, 0.68, 1);
 }
 
 .swarm-active [data-highlight="sweep"].is-lit {
@@ -324,8 +330,8 @@ header[data-section] > .rv-layer {
 
 [data-highlight="fade"] {
   transition:
-    background-color 0.4s ease-out,
-    opacity 0.4s ease-out;
+    background-color 0.28s ease-out,
+    opacity 0.28s ease-out;
 }
 
 .swarm-active [data-highlight="fade"]:not(.is-lit) {
@@ -338,7 +344,7 @@ header[data-section] > .rv-layer {
 
 /* Chart sparkline area fill & SVG element transitions */
 .chart-area {
-  transition: opacity 0.6s ease-out;
+  transition: opacity 0.42s ease-out;
 }
 
 .swarm-active .chart-area:not(.is-lit) {

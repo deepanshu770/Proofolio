@@ -1,5 +1,5 @@
-import dynamicImport from "next/dynamic";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import {
   ArrowRight,
   CloudCog,
@@ -14,21 +14,22 @@ import { EditorialFooter } from "@/components/EditorialFooter";
 import { EditorialHeader } from "@/components/EditorialHeader";
 import { CapabilityBento } from "@/components/home/CapabilityBento";
 import { HomeSwarmController } from "@/components/home/HomeSwarmController";
+import { InteractiveProofStage } from "@/components/home/InteractiveProofStage";
 import { TelemetryFigures } from "@/components/home/TelemetryFigures";
+import { ThemeShowcase } from "@/components/home/ThemeShowcase";
+import { checkBackendReachable } from "@/lib/backend";
 import { getHomeDemoConfig } from "@/lib/demo";
 import { getServerSession } from "@/lib/session";
 
-const InteractiveProofStage = dynamicImport(() =>
-  import("@/components/home/InteractiveProofStage").then(
-    (m) => m.InteractiveProofStage,
-  ),
-);
-
-const ThemeShowcase = dynamicImport(() =>
-  import("@/components/home/ThemeShowcase").then((m) => m.ThemeShowcase),
-);
-
 export const dynamic = "force-dynamic";
+
+async function signInWithGitHubAction() {
+  "use server";
+  if (!(await checkBackendReachable())) {
+    redirect("/backend-unavailable");
+  }
+  await signIn("github", { redirectTo: "/dashboard" });
+}
 
 export default async function HomePage() {
   const session = await getServerSession();
@@ -46,12 +47,7 @@ export default async function HomePage() {
       </Link>
     </div>
   ) : (
-    <form
-      action={async () => {
-        "use server";
-        await signIn("github", { redirectTo: "/dashboard" });
-      }}
-    >
+    <form action={signInWithGitHubAction}>
       <button type="submit" data-frame="" className="btn-pill-ink px-4 py-2 text-xs">
         <GitHubIcon className="h-3.5 w-3.5" />
         <span>Sign in with GitHub</span>
@@ -85,12 +81,12 @@ export default async function HomePage() {
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-[var(--verified-ink)]" />
                   <span>
-                    Zero-Hallucination Citation Engine •{" "}
+                    DeepEval Faithfulness 1.00 •{" "}
                     <span
                       data-highlight="sweep"
                       className="px-1 py-0.5 font-medium text-[var(--ink)]"
                     >
-                      Every claim links to source chunks
+                      30/30 guardrail checks passed
                     </span>
                   </span>
                 </div>
@@ -164,12 +160,7 @@ export default async function HomePage() {
                     </>
                   ) : (
                     <>
-                      <form
-                        action={async () => {
-                          "use server";
-                          await signIn("github", { redirectTo: "/dashboard" });
-                        }}
-                      >
+                      <form action={signInWithGitHubAction}>
                         <button
                           type="submit"
                           data-frame=""
@@ -244,12 +235,7 @@ export default async function HomePage() {
                           <ArrowRight className="h-4 w-4" />
                         </Link>
                       ) : (
-                        <form
-                          action={async () => {
-                            "use server";
-                            await signIn("github", { redirectTo: "/dashboard" });
-                          }}
-                        >
+                        <form action={signInWithGitHubAction}>
                           <button
                             type="submit"
                             data-frame=""
@@ -286,13 +272,13 @@ export default async function HomePage() {
                       },
                       {
                         icon: ShieldCheck,
-                        title: "Zero-Hallucination Refusals",
-                        body: "Missing evidence below threshold triggers an immediate, honest refusal.",
+                        title: "Cosine Gate (0.38) & Refusals",
+                        body: "Below 0.38 cosine with zero FTS hits refuses before calling the LLM.",
                       },
                       {
                         icon: CloudCog,
-                        title: "AWS S3 / MinIO Portable",
-                        body: "Uploaded PDFs stream directly to S3 with zero disk storage.",
+                        title: "In-Memory PDF & S3 / MinIO",
+                        body: "PDFs parse in memory (15 MB max) and store in AWS S3 or MinIO.",
                       },
                     ].map((item) => {
                       const Icon = item.icon;

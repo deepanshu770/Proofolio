@@ -18,8 +18,10 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
     ["research_paper", "project_report", "architecture_doc"].includes(d.source_type),
   );
 
+  const resumeDownloadHref = sanitizeExternalHref(resumeDoc?.download_url);
   const githubHref =
-    sanitizeExternalHref(links.github_url) || `https://github.com/${portfolio.github_username}`;
+    sanitizeExternalHref(links.github_url) ||
+    `https://github.com/${encodeURIComponent(portfolio.github_username)}`;
   const linkedinHref = sanitizeExternalHref(links.linkedin_url);
   const websiteHref = sanitizeExternalHref(links.website_url);
   const emailHref = links.email ? sanitizeExternalHref(`mailto:${links.email}`) : null;
@@ -91,9 +93,9 @@ export function PortfolioContent({ portfolio }: PortfolioContentProps) {
             </div>
           </div>
 
-          {resumeDoc?.download_url && (
+          {resumeDownloadHref && (
             <a
-              href={resumeDoc.download_url}
+              href={resumeDownloadHref}
               target="_blank"
               rel="noopener noreferrer"
               className="btn-pill-ink px-4 py-2.5 text-xs"

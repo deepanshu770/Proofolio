@@ -1,5 +1,6 @@
 """Pure ASGI observability middleware for request IDs and structured access logs."""
 
+import re
 import time
 import uuid
 
@@ -12,7 +13,8 @@ from app.core.logging import (
 )
 
 logger = get_logger(__name__)
-_LOW_NOISE_ROUTES = frozenset({"/health"})
+_LOW_NOISE_ROUTES = frozenset({"/health", "/ping"})
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def _resolve_route_template(scope: Scope) -> str:
@@ -28,12 +30,12 @@ def _resolve_route_template(scope: Scope) -> str:
 
 
 def _extract_request_id(headers: list[tuple[bytes, bytes]]) -> str:
-    """Return the incoming `X-Request-ID` header value or generate a fresh UUID4."""
+    """Return a sanitized incoming `X-Request-ID` header or generate a fresh UUID4."""
     for raw_name, raw_val in headers:
         if raw_name.lower() == b"x-request-id":
             candidate = raw_val.decode("latin-1").strip()
-            if candidate:
-                return candidate[:128]
+            if _SAFE_REQUEST_ID_RE.match(candidate):
+                return candidate
     return str(uuid.uuid4())
 
 

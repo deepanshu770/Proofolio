@@ -29,6 +29,8 @@ frontend/node_modules/
 frontend/.next/
 frontend/out/
 frontend/next-env.d.ts
+.vercel
+frontend/.vercel
 npm-debug.log*
 
 # Graphify & OS
@@ -36,3 +38,5 @@ graphify-out/
 backend/evals/.embed_cache.json
 .DS_Store
 /docs
+.neon
+node_modules/

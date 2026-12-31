@@ -21,11 +21,10 @@ interface CitationRecord {
   key: string;
   label: string;
   sourceTitle: string;
-  sourceType: "career_insight" | "architecture_doc" | "resume_pdf" | "github_readme";
   sectionLabel: string;
   pageNumber: number | null;
-  chunkId: string;
-  score: string;
+  docId: string;
+  metaTag: string;
   excerpt: string;
 }
 
@@ -41,66 +40,61 @@ interface StarterQuery {
 const CITATIONS: Record<string, CitationRecord> = {
   C1: {
     key: "C1",
-    label: "Career Insight",
-    sourceTitle: "meridian-latency-rca.md",
-    sourceType: "career_insight",
-    sectionLabel: "Hardest Problem • HNSW Compaction",
+    label: "GitHub: PrimeDeal",
+    sourceTitle: "deepanshu770/PrimeDeal",
+    sectionLabel: "Architecture Overview • Terraform & CI/CD",
     pageNumber: null,
-    chunkId: "chk_8f2a4c11_m9",
-    score: "0.94",
+    docId: "gh-primedeal",
+    metaTag: "11 chunks",
     excerpt:
-      "At Meridian Cloud Systems, concurrent batch HNSW index updates on 42M chunks caused WAL amplification. Moving writes to partition-aligned staging tables with maintenance_work_mem=2GB and a Redis index_version counter kept reads lock-free at 34ms p95.",
+      "The infrastructure is provisioned completely via Terraform on AWS (us-east-2), following Well-Architected Framework pillars, with automated GitHub Actions CI/CD workflows.",
   },
   C2: {
     key: "C2",
-    label: "GitHub: vectorpulse",
-    sourceTitle: "vectorpulse/ARCHITECTURE.md",
-    sourceType: "architecture_doc",
-    sectionLabel: "Hybrid Retrieval & RRF Weights",
+    label: "GitHub: BrainXNew",
+    sourceTitle: "deepanshu770/BrainXNew",
+    sectionLabel: "Real-Time Audio & Tech Stack",
     pageNumber: null,
-    chunkId: "chk_29d1e074_v3",
-    score: "0.91",
+    docId: "gh-brainxnew",
+    metaTag: "9 chunks",
     excerpt:
-      "Hybrid query execution runs pgvector cosine similarity (0.65 weight) in parallel with PostgreSQL tsvector BM25 ranking (0.35 weight). Top-30 candidates per branch merge via Reciprocal Rank Fusion (k=60) strictly scoped by WHERE candidate_id = $1.",
+      "Built with React Native 0.79 and TypeScript, BrainX uses a custom Audio Engine on react-native-audio-api (Web Audio API) to synthesize sine waves in real time with react-native-mmkv storage.",
   },
   C3: {
     key: "C3",
     label: "Resume PDF",
-    sourceTitle: "resume_2026.pdf",
-    sourceType: "resume_pdf",
-    sectionLabel: "Experience • Meridian Cloud Systems",
+    sourceTitle: "DeepanshuResume.pdf",
+    sectionLabel: "Education & Experience",
     pageNumber: 1,
-    chunkId: "chk_55b70ac2_r1",
-    score: "0.89",
+    docId: "doc-resume",
+    metaTag: "6 chunks",
     excerpt:
-      "Staff Systems Engineer (2023–Present). Led multi-tenant RAG retrieval service across 120 enterprise workspaces; lowered p95 retrieval latency from 290ms to 34ms and enforced 100% citation-backed response verification.",
+      "Deepanshu Saini — MCA at Maulana Azad National Institute of Technology, Bhopal (2024–2027, 8.40 CGPA). Software Engineer at Agenty Analytics Pvt Ltd (Jan 2022–Nov 2022).",
   },
 };
 
 const STARTER_QUERIES: StarterQuery[] = [
   {
-    id: "latency",
-    prompt: "How did she hold 34ms p95 latency?",
+    id: "primedeal",
+    prompt: "How is PrimeDeal deployed on AWS?",
     status: "verified",
-    statusLabel: "Verified • 2 chunks",
+    statusLabel: "GitHub • Cited",
     answerParts: [
       {
-        text: "Partitioned staging tables eliminated WAL spikes during HNSW updates. ",
+        text: "PrimeDeal provisions AWS (us-east-2) infrastructure via Terraform and runs automated build and deploy pipelines through GitHub Actions CI/CD. ",
       },
       { text: "", citation: "C1" },
-      { text: " Rollout cut p95 latency from 290ms to 34ms. " },
-      { text: "", citation: "C3" },
     ],
-    citationKeys: ["C1", "C3"],
+    citationKeys: ["C1"],
   },
   {
-    id: "rrf",
-    prompt: "Show pgvector + BM25 RRF fusion",
+    id: "brainx",
+    prompt: "How does BrainX generate binaural audio?",
     status: "verified",
-    statusLabel: "Verified • 1 chunk",
+    statusLabel: "GitHub • Cited",
     answerParts: [
       {
-        text: "Dense pgvector search merges with PostgreSQL BM25 via candidate_id-scoped RRF. ",
+        text: "Instead of static MP3s, BrainX uses React Native 0.79, TypeScript, and react-native-audio-api to synthesize sine waves in real time with react-native-mmkv persistence. ",
       },
       { text: "", citation: "C2" },
     ],
@@ -108,55 +102,58 @@ const STARTER_QUERIES: StarterQuery[] = [
   },
   {
     id: "cobol",
-    prompt: "Are there any COBOL claims?",
+    prompt: "Years of COBOL mainframe experience?",
     status: "refusal",
-    statusLabel: "Grounded refusal • 0 chunks",
+    statusLabel: "0.38 Gate • Refused",
     answerParts: [
       {
-        text: "No verified evidence mentions COBOL across indexed candidate sources.",
+        text: "No verified evidence for this appears in the candidate's indexed resume, GitHub docs, or papers.",
       },
     ],
     citationKeys: [],
   },
 ];
 
-const SOURCES = [
-  { name: "resume_2026.pdf", chunks: 14, kind: "pdf" },
-  { name: "vectorpulse/ARCHITECTURE.md", chunks: 9, kind: "code" },
-  { name: "meridian-latency-rca.md", chunks: 6, kind: "doc" },
-  { name: "career_insight: hardest_problem", chunks: 2, kind: "insight" },
-] as const;
+const SOURCES: readonly {
+  name: string;
+  chunks: number;
+  kind: "pdf" | "code" | "doc" | "insight";
+}[] = [
+  { name: "deepanshu770/PrimeDeal", chunks: 11, kind: "code" },
+  { name: "deepanshu770/BrainXNew", chunks: 9, kind: "code" },
+  { name: "DeepanshuResume.pdf", chunks: 6, kind: "pdf" },
+];
 
 const JD_ROWS = [
   {
-    requirement: "Multi-tenant pgvector + BM25 hybrid retrieval",
+    requirement: "AWS & Terraform cloud infrastructure + CI/CD",
     status: "Strong" as const,
-    detail: "0.65/0.35 RRF fusion scoped strictly by candidate_id.",
-    citation: "C2",
-  },
-  {
-    requirement: "Sub-50ms p95 latency at >10M chunks",
-    status: "Strong" as const,
-    detail: "Held 34ms p95 across 42M chunks via Redis cache.",
+    detail: "Provisioned AWS (us-east-2) via Terraform with GitHub Actions CI/CD.",
     citation: "C1",
   },
   {
-    requirement: "Automated citation & prompt-injection guardrails",
+    requirement: "React Native & TypeScript mobile engineering",
+    status: "Strong" as const,
+    detail: "Engineered BrainX in React Native 0.79, TypeScript, and MMKV.",
+    citation: "C2",
+  },
+  {
+    requirement: "Industry software engineering & full-stack delivery",
     status: "Partial" as const,
-    detail: "Citation verification confirmed; no SOC 2 artifact attached.",
+    detail: "Agenty Analytics experience (2022); uncited claims auto-demote to gaps.",
     citation: "C3",
   },
   {
-    requirement: "COBOL / legacy mainframe migration",
+    requirement: "Production COBOL mainframe migration",
     status: "Missing" as const,
-    detail: "Zero matching chunks found across PDFs and GitHub docs.",
+    detail: "Not found in candidate's portfolio.",
     citation: null,
   },
 ];
 
 export function InteractiveProofStage() {
   const [mode, setMode] = useState<StageMode>("chat");
-  const [activeQueryId, setActiveQueryId] = useState<string>("latency");
+  const [activeQueryId, setActiveQueryId] = useState<string>("primedeal");
   const [selectedCitationKey, setSelectedCitationKey] = useState<string>("C1");
 
   const activeQuery =
@@ -184,7 +181,7 @@ export function InteractiveProofStage() {
             <span className="h-2.5 w-2.5 rounded-full bg-[color-mix(in_srgb,var(--ink)_11%,transparent)]" />
           </div>
           <span className="hidden rounded-md border border-[var(--rule)] bg-[var(--paper)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--soft)] sm:inline-flex">
-            prooffolio.app/u/ada-systems
+            /u/deepanshu770 • Deepanshu Saini
           </span>
         </div>
 
@@ -198,8 +195,8 @@ export function InteractiveProofStage() {
           {(
             [
               { id: "chat", label: "Evidence Chat", icon: MessageSquareText },
-              { id: "ledger", label: "Portfolio Ledger", icon: ScrollText },
-              { id: "jd", label: "JD Fit Matrix", icon: Target },
+              { id: "ledger", label: "Portfolio Corpus", icon: ScrollText },
+              { id: "jd", label: "JD Fit Preview", icon: Target },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -226,7 +223,7 @@ export function InteractiveProofStage() {
 
         <span className="hidden items-center gap-1.5 rounded-full border border-[var(--rule)] bg-[var(--verified-bg)] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--verified-ink)] lg:inline-flex">
           <Lock className="h-3 w-3" />
-          Sandbox Preview
+          Verified Corpus Preview
         </span>
       </div>
 
@@ -239,7 +236,7 @@ export function InteractiveProofStage() {
         >
           <div>
             <div className="font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--quiet)]">
-              Indexed Sources
+              3 Docs • 26 Chunks
             </div>
             <ul className="mt-3 space-y-1.5">
               {SOURCES.map((src) => {
@@ -281,7 +278,7 @@ export function InteractiveProofStage() {
               SQL Tenant Guard
             </div>
             <p className="mt-1 font-mono text-[10px] leading-relaxed text-[var(--soft)]">
-              WHERE candidate_id = $1
+              WHERE c.candidate_id = :id
             </p>
           </div>
         </aside>
@@ -289,254 +286,247 @@ export function InteractiveProofStage() {
         {/* Center Interactive Pane */}
         <div data-frame="" role="tabpanel" className="flex flex-col p-4 sm:p-5">
           <div data-instant="" className="flex flex-1 flex-col">
-          {mode === "chat" && (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--quiet)]">
-                  Recruiter Query • Hybrid RAG
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-medium ${
-                    activeQuery.status === "verified"
-                      ? "bg-[var(--verified-bg)] text-[var(--verified-ink)]"
-                      : "bg-[var(--surface-mid)] text-[var(--soft)]"
-                  }`}
-                >
-                  {activeQuery.status === "verified" ? (
-                    <CheckCircle2 className="h-3 w-3" />
-                  ) : (
-                    <AlertCircle className="h-3 w-3" />
-                  )}
-                  {activeQuery.statusLabel}
-                </span>
-              </div>
-
-              {/* Starter query buttons */}
-              <div className="mt-3 flex flex-wrap gap-2">
-                {STARTER_QUERIES.map((query) => {
-                  const selected = query.id === activeQuery.id;
-                  return (
-                    <button
-                      key={query.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => handleSelectQuery(query)}
-                      className={`rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
-                        selected
-                          ? "border-[var(--ink)] bg-[var(--ink)] font-medium text-[var(--paper)]"
-                          : "border-[var(--rule)] bg-[var(--paper)] text-[var(--soft)] hover:border-[var(--ink)]/35 hover:text-[var(--ink)]"
-                      }`}
-                    >
-                      {query.prompt}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Active Q&A thread */}
-              <div className="mt-3.5 flex-1 space-y-3">
-                <div className="ml-auto max-w-[90%] rounded-xl rounded-br-sm bg-[var(--ink)] px-4 py-2.5 text-sm leading-relaxed text-[var(--paper)]">
-                  {activeQuery.prompt}
-                </div>
-
-                <div className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-4 text-sm leading-relaxed text-[var(--ink)]">
-                  <p>
-                    {activeQuery.answerParts.map((part, idx) =>
-                      part.citation ? (
-                        <button
-                          key={`${activeQuery.id}-${idx}`}
-                          type="button"
-                          onClick={() => setSelectedCitationKey(part.citation ?? "C1")}
-                          aria-label={`Inspect citation ${part.citation}`}
-                          aria-pressed={selectedCitationKey === part.citation}
-                          className={`mx-0.5 inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
-                            selectedCitationKey === part.citation
-                              ? "border-[var(--accent-gold-ink)] bg-[var(--accent-gold)] text-[#1a1a18]"
-                              : "border-[var(--rule)] bg-[var(--surface-low)] text-[var(--ink)] hover:border-[var(--accent-ochre)]"
-                          }`}
-                        >
-                          [{part.citation}]
-                        </button>
-                      ) : (
-                        <span key={`${activeQuery.id}-${idx}`}>{part.text}</span>
-                      ),
-                    )}
-                  </p>
-
-                  {activeQuery.citationKeys.length > 0 ? (
-                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--rule)] pt-3">
-                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--quiet)]">
-                        Click badge to inspect:
-                      </span>
-                      {activeQuery.citationKeys.map((key) => {
-                        const cit = CITATIONS[key];
-                        if (!cit) return null;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => setSelectedCitationKey(key)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--soft)] transition-colors hover:border-[var(--accent-ochre)] hover:text-[var(--ink)]"
-                          >
-                            <span className="font-semibold text-[var(--ink)]">[{key}]</span>
-                            <span>{cit.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="mt-3 border-t border-[var(--rule)] pt-3 font-mono text-[11px] text-[var(--quiet)]">
-                      Retrieval similarity fell below threshold (0.42 &lt; 0.62). Refusal enforced.
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-
-          {mode === "ledger" && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] pb-3">
-                <div>
-                  <h3 className="editorial-serif text-xl text-[var(--ink)]">Ada Systems</h3>
-                  <p className="text-xs text-[var(--soft)]">
-                    Staff Distributed AI &amp; Backend Engineer • Bengaluru / Remote
-                  </p>
-                </div>
-                <span className="rounded-full bg-[var(--verified-bg)] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--verified-ink)]">
-                  31 Verified Chunks
-                </span>
-              </div>
-
-              <div className="space-y-3">
-                <div className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-4">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-medium text-[var(--ink)]">
-                      Meridian Cloud Systems
-                    </span>
-                    <span className="font-mono text-[11px] text-[var(--quiet)]">
-                      2023 – Present
-                    </span>
-                  </div>
-                  <div className="text-xs text-[var(--soft)]">Staff Systems Engineer</div>
-                  <ul className="mt-2.5 space-y-1.5 text-xs leading-relaxed text-[var(--ink)]">
-                    <li>
-                      • Held <strong className="font-semibold">34ms p95</strong> retrieval across
-                      42M chunks via Redis{" "}
-                      <code className="rounded bg-[var(--surface-mid)] px-1 font-mono text-[10px]">
-                        index_version
-                      </code>
-                      .
-                    </li>
-                    <li>
-                      • Cut tail latency from 290ms across 120 tenant workspaces.
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-4">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-medium text-[var(--ink)]">vectorpulse</span>
-                    <span className="font-mono text-[11px] text-[var(--quiet)]">
-                      Open Source
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[var(--soft)]">
-                    Tenant-isolated pgvector HNSW and BM25 RRF fusion retrieval engine.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 pt-1">
-                <div className="rounded-lg border border-[var(--rule)] bg-[var(--surface-low)] p-3">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--quiet)]">
-                    Retrieval &amp; Data
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {["PostgreSQL", "pgvector", "Redis", "BM25"].map((s) => (
-                      <span
-                        key={s}
-                        className="rounded border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink)]"
-                      >
-                        {s}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[var(--rule)] bg-[var(--surface-low)] p-3">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--quiet)]">
-                    Systems &amp; Web
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {["Python", "FastAPI", "Next.js", "TypeScript"].map((s) => (
-                      <span
-                        key={s}
-                        className="rounded border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink)]"
-                      >
-                        {s}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {mode === "jd" && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] pb-3">
-                <div>
-                  <div className="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--quiet)]">
-                    Target JD Brief
-                  </div>
-                  <h3 className="text-sm font-semibold text-[var(--ink)]">
-                    Principal Retrieval Engineer • Northstar AI
-                  </h3>
-                </div>
-                <span className="rounded-full bg-[var(--accent-gold)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#1a1a18]">
-                  2 Strong • 1 Partial • 1 Gap
-                </span>
-              </div>
-
-              <div className="space-y-2.5">
-                {JD_ROWS.map((row) => (
-                  <div
-                    key={row.requirement}
-                    className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-3.5"
+            {mode === "chat" && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-[var(--quiet)]">
+                    Hybrid RAG • top-5 chunks
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-medium ${
+                      activeQuery.status === "verified"
+                        ? "bg-[var(--verified-bg)] text-[var(--verified-ink)]"
+                        : "bg-[var(--surface-mid)] text-[var(--soft)]"
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <span className="text-xs font-medium text-[var(--ink)]">
-                        {row.requirement}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                          row.status === "Strong"
-                            ? "bg-[var(--verified-bg)] text-[var(--verified-ink)]"
-                            : row.status === "Partial"
-                              ? "bg-[color-mix(in_srgb,var(--accent-gold)_38%,transparent)] text-[var(--accent-gold-ink)]"
-                              : "bg-[var(--surface-mid)] text-[var(--soft)]"
+                    {activeQuery.status === "verified" ? (
+                      <CheckCircle2 className="h-3 w-3" />
+                    ) : (
+                      <AlertCircle className="h-3 w-3" />
+                    )}
+                    {activeQuery.statusLabel}
+                  </span>
+                </div>
+
+                {/* Starter query buttons */}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {STARTER_QUERIES.map((query) => {
+                    const selected = query.id === activeQuery.id;
+                    return (
+                      <button
+                        key={query.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => handleSelectQuery(query)}
+                        className={`rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
+                          selected
+                            ? "border-[var(--ink)] bg-[var(--ink)] font-medium text-[var(--paper)]"
+                            : "border-[var(--rule)] bg-[var(--paper)] text-[var(--soft)] hover:border-[var(--ink)]/35 hover:text-[var(--ink)]"
                         }`}
                       >
-                        {row.status}
+                        {query.prompt}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Active Q&A thread */}
+                <div className="mt-3.5 flex-1 space-y-3">
+                  <div className="ml-auto max-w-[90%] rounded-xl rounded-br-sm bg-[var(--ink)] px-4 py-2.5 text-sm leading-relaxed text-[var(--paper)]">
+                    {activeQuery.prompt}
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-4 text-sm leading-relaxed text-[var(--ink)]">
+                    <p>
+                      {activeQuery.answerParts.map((part, idx) =>
+                        part.citation ? (
+                          <button
+                            key={`${activeQuery.id}-${idx}`}
+                            type="button"
+                            onClick={() => setSelectedCitationKey(part.citation ?? "C1")}
+                            aria-label={`Inspect citation ${part.citation}`}
+                            aria-pressed={selectedCitationKey === part.citation}
+                            className={`mx-0.5 inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)] ${
+                              selectedCitationKey === part.citation
+                                ? "border-[var(--accent-gold-ink)] bg-[var(--accent-gold)] text-[#1a1a18]"
+                                : "border-[var(--rule)] bg-[var(--surface-low)] text-[var(--ink)] hover:border-[var(--accent-ochre)]"
+                            }`}
+                          >
+                            [{part.citation}]
+                          </button>
+                        ) : (
+                          <span key={`${activeQuery.id}-${idx}`}>{part.text}</span>
+                        ),
+                      )}
+                    </p>
+
+                    {activeQuery.citationKeys.length > 0 ? (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--rule)] pt-3">
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--quiet)]">
+                          Inspect chunk:
+                        </span>
+                        {activeQuery.citationKeys.map((key) => {
+                          const cit = CITATIONS[key];
+                          if (!cit) return null;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setSelectedCitationKey(key)}
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--soft)] transition-colors hover:border-[var(--accent-ochre)] hover:text-[var(--ink)]"
+                            >
+                              <span className="font-semibold text-[var(--ink)]">[{key}]</span>
+                              <span>{cit.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="mt-3 border-t border-[var(--rule)] pt-3 font-mono text-[11px] text-[var(--quiet)]">
+                        Gated by MIN_COSINE_RELEVANCE (0.38) with 0 lexical hits. Refusal enforced.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {mode === "ledger" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] pb-3">
+                  <div>
+                    <h3 className="editorial-serif text-xl text-[var(--ink)]">
+                      Deepanshu Saini (@deepanshu770)
+                    </h3>
+                    <p className="text-xs text-[var(--soft)]">
+                      Software Engineer &amp; MCA Student • MANIT Bhopal
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-[var(--verified-bg)] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--verified-ink)]">
+                    26 Indexed Chunks
+                  </span>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-3.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-sm font-medium text-[var(--ink)]">
+                        Resume (DeepanshuResume.pdf)
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--quiet)]">
+                        6 chunks
                       </span>
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--soft)]">
-                      {row.detail}
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--soft)]">
+                      Summary &amp; Skills, Agenty Analytics Pvt Ltd role, PrimeDeal &amp; BrainX projects, and MANIT/MDU education (0 sanitizer flags).
                     </p>
-                    {row.citation ? (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedCitationKey(row.citation)}
-                        className="mt-2 inline-flex items-center gap-1 rounded border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink)] transition-colors hover:border-[var(--accent-ochre)]"
-                      >
-                        Inspect [{row.citation}]
-                      </button>
-                    ) : null}
                   </div>
-                ))}
+
+                  <div className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-3.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-sm font-medium text-[var(--ink)]">
+                        Synced GitHub Markdown Docs
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--quiet)]">
+                        20 chunks
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--soft)]">
+                      deepanshu770/PrimeDeal (11 chunks) and deepanshu770/BrainXNew (9 chunks), fence-safe heading chunks with websearch_to_tsquery FTS.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div className="rounded-lg border border-[var(--rule)] bg-[var(--surface-low)] p-3">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--quiet)]">
+                      Active Stack
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {["PostgreSQL 16", "pgvector 768d", "Redis 7", "FastAPI"].map((s) => (
+                        <span
+                          key={s}
+                          className="rounded border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink)]"
+                        >
+                          {s}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--rule)] bg-[var(--surface-low)] p-3">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--quiet)]">
+                      Gemini Defaults
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {["3.5-flash-lite", "3.1-flash-lite", "embedding-2"].map((s) => (
+                        <span
+                          key={s}
+                          className="rounded border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink)]"
+                        >
+                          {s}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+
+            {mode === "jd" && (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] pb-3">
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--quiet)]">
+                      3-Step Pipeline • Illustrative Output
+                    </div>
+                    <h3 className="text-sm font-semibold text-[var(--ink)]">
+                      Extract (≤9 reqs) → Retrieve (k=3) → Cite or Demote
+                    </h3>
+                  </div>
+                  <span className="rounded-full bg-[var(--accent-gold)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#1a1a18]">
+                    2 Strong • 1 Partial • 1 Gap
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {JD_ROWS.map((row) => (
+                    <div
+                      key={row.requirement}
+                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] p-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="text-xs font-medium text-[var(--ink)]">
+                          {row.requirement}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                            row.status === "Strong"
+                              ? "bg-[var(--verified-bg)] text-[var(--verified-ink)]"
+                              : row.status === "Partial"
+                                ? "bg-[color-mix(in_srgb,var(--accent-gold)_38%,transparent)] text-[var(--accent-gold-ink)]"
+                                : "bg-[var(--surface-mid)] text-[var(--soft)]"
+                          }`}
+                        >
+                          {row.status}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-[var(--soft)]">
+                        {row.detail}
+                      </p>
+                      {row.citation ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCitationKey(row.citation)}
+                          className="mt-1.5 inline-flex items-center gap-1 rounded border border-[var(--rule)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink)] transition-colors hover:border-[var(--accent-ochre)]"
+                        >
+                          Inspect [{row.citation}]
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -575,15 +565,15 @@ export function InteractiveProofStage() {
               </blockquote>
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rule)] pt-2.5 font-mono text-[10px] text-[var(--quiet)]">
-                <span>{inspectedCitation.chunkId}</span>
-                <span className="text-[var(--verified-ink)]">cos {inspectedCitation.score}</span>
+                <span>{inspectedCitation.docId}</span>
+                <span className="text-[var(--verified-ink)]">{inspectedCitation.metaTag}</span>
               </div>
             </div>
           </div>
 
           <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[var(--soft)]">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--verified-ink)]" />
-            Verified against indexed chunk hash
+            Indexed chunks from Deepanshu Saini (/u/deepanshu770)
           </div>
         </aside>
       </div>

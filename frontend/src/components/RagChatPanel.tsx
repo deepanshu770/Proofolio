@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Send, Sparkles } from "lucide-react";
 
+import { RagChatMarkdown } from "@/components/RagChatMarkdown";
 import { getErrorMessage, isAbortError } from "@/lib/api-error";
 import { streamRagChat } from "@/lib/sse";
 import type { ChatHistoryMessage, ChatScope, CitationInfo } from "@/lib/types";
@@ -33,6 +34,13 @@ const SCOPE_OPTIONS: { value: ChatScope; label: string }[] = [
 
 const MAX_HISTORY_TURNS = 6;
 const MAX_HISTORY_MSG_CHARS = 450;
+
+function createMessageId(prefix: "u" | "a", seq: number): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${seq}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}-${seq}-${Date.now().toString(36)}`;
+}
 
 export function RagChatPanel({
   endpointUrl,
@@ -72,7 +80,25 @@ export function RagChatPanel({
           if (parsed.scope) setScope(parsed.scope);
           if (typeof parsed.input === "string") setInput(parsed.input);
           if (Array.isArray(parsed.messages)) {
-            setMessages(parsed.messages.filter((m) => m.role === "user" || Boolean(m.content)));
+            const seenIds = new Set<string>();
+            let maxSeq = msgSeqRef.current;
+            const restored = parsed.messages
+              .filter((m) => m.role === "user" || Boolean(m.content))
+              .map((m) => {
+                const match = /^[ua]-(\d+)(?:-|$)/.exec(m.id ?? "");
+                if (match) {
+                  maxSeq = Math.max(maxSeq, Number(match[1]));
+                }
+                let id = m.id;
+                if (!id || seenIds.has(id)) {
+                  maxSeq += 1;
+                  id = createMessageId(m.role === "user" ? "u" : "a", maxSeq);
+                }
+                seenIds.add(id);
+                return id === m.id ? m : { ...m, id };
+              });
+            msgSeqRef.current = maxSeq;
+            setMessages(restored);
           }
         }
       } catch {
@@ -123,8 +149,8 @@ export function RagChatPanel({
     setInput("");
     msgSeqRef.current += 1;
     const seq = msgSeqRef.current;
-    const userMsgId = `u-${seq}`;
-    const assistantMsgId = `a-${seq}`;
+    const userMsgId = createMessageId("u", seq);
+    const assistantMsgId = createMessageId("a", seq);
 
     setMessages((prev) => [
       ...prev,
@@ -205,32 +231,6 @@ export function RagChatPanel({
     }
   };
 
-  const renderCitedText = (content: string, citations: Record<string, CitationInfo> = {}) => {
-    const parts = content.split(/(\[C\d+(?:\s*,\s*C\d+)*\])/g);
-    return parts.map((part, idx) => {
-      if (/^\[C\d+(?:\s*,\s*C\d+)*\]$/.test(part)) {
-        const keys = part.match(/C\d+/g) ?? [];
-        const validButtons = keys
-          .filter((key) => Boolean(citations[key]))
-          .map((key, kIdx) => (
-            <button
-              key={`${key}-${idx}-${kIdx}`}
-              type="button"
-              onClick={() => onInspectCitation(key, citations[key])}
-              className="mx-0.5 inline-flex items-center rounded-md border border-[var(--accent-ochre)]/40 bg-[var(--accent-gold)]/25 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink)] transition hover:bg-[var(--accent-gold)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ochre)]"
-              title={citations[key].section_label}
-            >
-              [{key}]
-            </button>
-          ));
-        if (validButtons.length > 0) {
-          return <span key={`grp-${idx}`}>{validButtons}</span>;
-        }
-      }
-      return <span key={idx}>{part}</span>;
-    });
-  };
-
   return (
     <div className="flex max-h-[calc(100dvh-6.5rem)] flex-col overflow-hidden rounded-2xl border border-[var(--rule)] bg-[var(--card)] lg:max-h-[calc(100dvh-7rem)]">
       <div className="shrink-0 border-b border-[var(--rule)] bg-[var(--surface-low)] px-5 py-4">
@@ -308,12 +308,16 @@ export function RagChatPanel({
               }`}
             >
               {msg.role === "user" ? (
-                <p>{msg.content}</p>
+                <p className="whitespace-pre-wrap">{msg.content}</p>
               ) : (
                 <div>
-                  <div className="whitespace-pre-wrap">
+                  <div>
                     {msg.content ? (
-                      renderCitedText(msg.content, msg.citations)
+                      <RagChatMarkdown
+                        content={msg.content}
+                        citations={msg.citations}
+                        onInspectCitation={onInspectCitation}
+                      />
                     ) : (
                       <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--soft)]">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

@@ -58,6 +58,7 @@ interface ActiveScope {
   events: Set<ScheduledEvent>;
   drivers: Set<ScheduledDriver>;
   hands: Set<Hand>;
+  acts: WeakSet<HandAction>;
   boxes: Set<HTMLElement>;
   slips: Set<HTMLElement>;
   guides: Set<HTMLElement>;
@@ -69,6 +70,7 @@ interface TextLeaf {
   rest: Range | null;
   nodes: Text[];
   shown: number;
+  withHand: boolean;
   framed: boolean;
   isHeading: boolean;
   hasHighlight: boolean;
@@ -81,6 +83,7 @@ interface CounterSpec {
   targetNum: number;
   fromNum: number;
   major: boolean;
+  inStage: boolean;
 }
 
 interface BarSpec {
@@ -123,6 +126,13 @@ interface KeyStep {
   extra: string;
 }
 
+type BucketChild =
+  | { kind: "frame"; frame: HTMLElement; el: HTMLElement }
+  | { kind: "leaf"; leaf: TextLeaf; el: HTMLElement }
+  | { kind: "bar"; bar: BarSpec; el: HTMLElement }
+  | { kind: "count"; count: CounterSpec; el: HTMLElement }
+  | { kind: "chart"; chart: ChartPlan; el: HTMLElement };
+
 const CAST_COLORS = [
   "var(--c-blue)",
   "var(--c-red)",
@@ -132,9 +142,6 @@ const CAST_COLORS = [
   "var(--c-pink)",
   "var(--c-rust)",
   "var(--c-pine)",
-  "var(--c-deep)",
-  "var(--c-olive)",
-  "var(--c-maroon)",
 ] as const;
 
 const CAST_NAMES = [
@@ -146,10 +153,6 @@ const CAST_NAMES = [
   "Max",
   "Ivy",
   "Sam",
-  "Noa",
-  "Eli",
-  "Rui",
-  "Tess",
 ] as const;
 
 const TOOL_SVG: Record<CursorTool, string> = {
@@ -171,25 +174,25 @@ const TOOL_HOTSPOT: Record<CursorTool, Point> = {
 const DEFAULT_HEADING = Math.atan2(-1, -1);
 
 const TIMING = {
-  fontWaitMaxMs: 420,
-  splashDurationMs: 560,
-  heroStartMs: 260,
-  travelSpeed: 0.56,
-  newHandPenaltyMs: 280,
-  extraHandPenaltyMs: 520,
-  frameStaggerMs: 85,
-  frameBoxLingerMs: 380,
-  textBoxLingerMs: 320,
-  boxRemoveAfterFadeMs: 960,
-  guideLingerMs: 480,
-  guideRemoveAfterFadeMs: 720,
-  countDurationMs: 1200,
-  barFillDurationMs: 780,
-  lineTraceDurationMs: 1150,
-  headingResizeDurationMs: 520,
+  fontWaitMaxMs: 360,
+  splashDurationMs: 850,
+  heroStartMs: 720,
+  travelSpeed: 0.48,
+  newHandPenaltyMs: 120,
+  frameStaggerMs: 100,
+  frameBoxLingerMs: 320,
+  textBoxLingerMs: 240,
+  boxRemoveAfterFadeMs: 650,
+  guideLingerMs: 380,
+  guideRemoveAfterFadeMs: 500,
+  countDurationMs: 950,
+  barFillDurationMs: 620,
+  lineTraceDurationMs: 880,
+  headingResizeDurationMs: 380,
   headingStartScale: 0.46,
-  idleRetireMs: 420,
-  scrollRetireMs: 260,
+  taskGapMs: 35,
+  idleRetireMs: 1600,
+  scrollRetireMs: 200,
 } as const;
 
 const HIGHLIGHT_NAME = "rv-untyped";
@@ -213,19 +216,29 @@ function easeInOutSine(t: number): number {
 }
 
 function gaussianRandom(): number {
-  return Math.sqrt(-2 * Math.log(Math.random() || 1e-9)) * Math.cos(2 * Math.PI * Math.random());
+  return (
+    Math.sqrt(-2 * Math.log(Math.random() || 1e-9)) *
+    Math.cos(2 * Math.PI * Math.random())
+  );
 }
 
 function settlePause(): number {
-  return Math.min(110, Math.max(40, Math.exp(Math.log(68) + 0.3 * gaussianRandom())));
+  return Math.min(85, Math.max(35, Math.exp(Math.log(60) + 0.32 * gaussianRandom())));
 }
 
-function travelMs(dist: number, targetSize: number, speed: number = TIMING.travelSpeed): number {
-  return (110 + 125 * Math.log2(dist / Math.max(targetSize, 8) + 1)) * speed;
+function travelMs(
+  dist: number,
+  targetSize: number,
+  speed: number = TIMING.travelSpeed,
+): number {
+  return (130 + 145 * Math.log2(dist / Math.max(targetSize, 8) + 1)) * speed;
 }
 
 function frameDragMs(w: number, h: number): number {
-  return Math.min(620, Math.max(250, 175 + 100 * Math.log2(Math.hypot(w, h) / 24 + 1)));
+  return Math.min(
+    520,
+    Math.max(220, 140 + 80 * Math.log2(Math.hypot(w, h) / 24 + 1)),
+  );
 }
 
 function parseCounterParts(targetStr: string): {
@@ -266,7 +279,11 @@ function nearbyTypoChar(ch: string): string | null {
     const idx = row.indexOf(lower);
     if (idx < 0) continue;
     const neighborIdx =
-      idx === 0 ? 1 : idx === row.length - 1 ? idx - 1 : idx + (Math.random() < 0.5 ? -1 : 1);
+      idx === 0
+        ? 1
+        : idx === row.length - 1
+          ? idx - 1
+          : idx + (Math.random() < 0.5 ? -1 : 1);
     return ch === lower ? row[neighborIdx] : row[neighborIdx].toUpperCase();
   }
   return null;
@@ -281,10 +298,10 @@ function buildTypingSchedule(
   const charDelay = (idx: number): number => {
     if (chars[idx] === "") return 0;
     const prev = chars[idx - 1] ?? " ";
-    let ms = Math.exp(Math.log(baseCharMs) + 0.32 * gaussianRandom());
-    if (/\s/.test(prev)) ms *= 1.35;
-    if (/[,.;:!?]/.test(prev)) ms *= 1.65;
-    if (/[A-Z]/.test(chars[idx])) ms *= 1.15;
+    let ms = Math.exp(Math.log(baseCharMs) + 0.34 * gaussianRandom());
+    if (/\s/.test(prev)) ms *= 1.45;
+    if (/[,.;:!?]/.test(prev)) ms *= 1.8;
+    if (/[A-Z]/.test(chars[idx])) ms *= 1.18;
     return ms;
   };
 
@@ -314,13 +331,13 @@ function buildTypingSchedule(
         steps.push({ t, n: i, extra });
       }
 
-      t += 190 + Math.random() * 120;
+      t += 230 + Math.random() * 160;
       while (extra.length > 0) {
         extra = extra.slice(0, -1);
-        t += 55 + Math.random() * 28;
+        t += 68 + Math.random() * 35;
         steps.push({ t, n: i, extra });
       }
-      t += 85;
+      t += 105;
     }
 
     t += charDelay(i);
@@ -380,16 +397,17 @@ function nearestEdgePoint(p: Point): Point {
   const cx = Math.min(Math.max(p.x, 0), vw);
   const cy = Math.min(Math.max(p.y, 0), vh);
   return [
-    { x: -36, y: cy },
-    { x: vw + 36, y: cy },
-    { x: cx, y: -36 },
-    { x: cx, y: vh + 36 },
+    { x: -38, y: cy },
+    { x: vw + 38, y: cy },
+    { x: cx, y: -38 },
+    { x: cx, y: vh + 38 },
   ][minIdx];
 }
 
+// Strict 5–8 cursor pool across viewports
 function maxActiveHands(): number {
   const area = window.innerWidth * window.innerHeight;
-  return Math.round(Math.min(Math.max(area / 100000, 6), 10));
+  return Math.round(Math.min(Math.max(area / 160000, 5), 8));
 }
 
 class Hand {
@@ -462,22 +480,26 @@ class Hand {
     } else if (Math.hypot(dx, dy) > 0.8) {
       const targetAngle = Math.atan2(dy, dx);
       this.heading +=
-        Math.atan2(Math.sin(targetAngle - this.heading), Math.cos(targetAngle - this.heading)) *
-        0.25;
+        Math.atan2(
+          Math.sin(targetAngle - this.heading),
+          Math.cos(targetAngle - this.heading),
+        ) * 0.25;
     }
 
     this.pos = p;
     const hs = TOOL_HOTSPOT[tool];
     const rot = tool === "arrow" ? this.heading - DEFAULT_HEADING : 0;
     this.el.style.transform = `translate3d(${(p.x - hs.x).toFixed(1)}px, ${(p.y - hs.y).toFixed(1)}px, 0)`;
-    this.iconWrap.style.rotate = Math.abs(rot) > 0.005 ? `${rot.toFixed(3)}rad` : "";
+    this.iconWrap.style.rotate =
+      Math.abs(rot) > 0.005 ? `${rot.toFixed(3)}rad` : "";
   }
 
   update(now: number) {
     while (this.acts.length > 1 && this.acts[0].t1 < now) {
       this.acts.shift();
     }
-    const act = this.acts.find((a) => now < a.t1) ?? this.acts[this.acts.length - 1];
+    const act =
+      this.acts.find((a) => now < a.t1) ?? this.acts[this.acts.length - 1];
     if (!act) return;
 
     this.setTool(act.tool);
@@ -485,7 +507,10 @@ class Hand {
     this.setDown(Boolean(act.down) && active);
     this.aim = Boolean(act.aim) && active;
 
-    const rawT = Math.min(Math.max((now - act.t0) / Math.max(act.t1 - act.t0, 1), 0), 1);
+    const rawT = Math.min(
+      Math.max((now - act.t0) / Math.max(act.t1 - act.t0, 1), 0),
+      1,
+    );
     if (act.path) {
       this.place(act.path(rawT, now));
       return;
@@ -504,12 +529,22 @@ class Hand {
   }
 }
 
+function pushAction(
+  hand: Hand,
+  act: HandAction,
+  scope: ActiveScope | null,
+) {
+  hand.acts.push(act);
+  scope?.acts.add(act);
+}
+
 function scheduleHumanMove(
   hand: Hand,
   target: Anchor,
   startTime: number,
   targetSize: number,
   endTool: CursorTool,
+  scope: ActiveScope | null,
 ): number {
   const fromPt = resolveAnchor(hand.at);
   const toPt = resolveAnchor(target);
@@ -520,25 +555,30 @@ function scheduleHumanMove(
     return startTime;
   }
 
-  // Short hops (e.g., to internal child elements) stay crisp without overshoot
+  // Short hops stay crisp without overshoot
   if (dist < 56) {
     const dur = travelMs(dist, targetSize);
     const t1 = startTime + dur;
     const bow = (Math.random() < 0.5 ? -1 : 1) * 0.04;
-    hand.acts.push({
-      t0: startTime,
-      t1,
-      from: hand.at,
-      to: target,
-      tool: endTool,
-      bow,
-    });
+    pushAction(
+      hand,
+      {
+        t0: startTime,
+        t1,
+        from: hand.at,
+        to: target,
+        tool: endTool,
+        bow,
+      },
+      scope,
+    );
     hand.at = target;
     return t1;
   }
 
   // Longer moves get a bowed trajectory + subtle human micro-overshoot & settle
-  const overshootFactor = (Math.random() < 0.72 ? 1 : -0.5) * (0.015 + Math.random() * 0.035);
+  const overshootFactor =
+    (Math.random() < 0.72 ? 1 : -0.5) * (0.015 + Math.random() * 0.035);
   const lateralJitter = Math.min(dist * 0.03, 14) * (Math.random() - 0.5);
   const ux = (toPt.x - fromPt.x) / dist;
   const uy = (toPt.y - fromPt.y) / dist;
@@ -548,14 +588,18 @@ function scheduleHumanMove(
   const bow = (Math.random() < 0.5 ? -1 : 1) * (0.025 + Math.random() * 0.045);
 
   const t1 = startTime + travelMs(dist, targetSize);
-  hand.acts.push({
-    t0: startTime,
-    t1,
-    from: hand.at,
-    to: overAnchor,
-    tool: "arrow",
-    bow,
-  });
+  pushAction(
+    hand,
+    {
+      t0: startTime,
+      t1,
+      from: hand.at,
+      to: overAnchor,
+      tool: "arrow",
+      bow,
+    },
+    scope,
+  );
 
   const corrDist = Math.hypot(dx, dy);
   if (corrDist < 1.5) {
@@ -564,21 +608,27 @@ function scheduleHumanMove(
   }
 
   const t2 = t1 + travelMs(corrDist, targetSize) * 0.75;
-  hand.acts.push({
-    t0: t1,
-    t1: t2,
-    from: overAnchor,
-    to: target,
-    tool: endTool,
-    bow: bow * 0.25,
-  });
+  pushAction(
+    hand,
+    {
+      t0: t1,
+      t1: t2,
+      from: overAnchor,
+      to: target,
+      tool: endTool,
+      bow: bow * 0.25,
+    },
+    scope,
+  );
   hand.at = target;
   return t2;
 }
 
 function isExcludedNode(el: Element): boolean {
   return Boolean(
-    el.closest("svg, script, style, noscript, input, textarea, select, [data-count], [data-instant]"),
+    el.closest(
+      "svg, script, style, noscript, input, textarea, select, [data-count], [data-instant]",
+    ),
   );
 }
 
@@ -587,9 +637,21 @@ function isInlineOnlyContainer(el: HTMLElement): boolean {
   if (isExcludedNode(el)) return false;
   for (const child of Array.from(el.children)) {
     if (!(child instanceof HTMLElement)) return false;
-    if (child.hasAttribute("data-frame") || child.hasAttribute("data-count")) return false;
+    if (child.hasAttribute("data-frame") || child.hasAttribute("data-count")) {
+      return false;
+    }
     const tag = child.tagName.toLowerCase();
-    const inlineTags = new Set(["span", "code", "strong", "em", "b", "i", "sub", "sup", "small"]);
+    const inlineTags = new Set([
+      "span",
+      "code",
+      "strong",
+      "em",
+      "b",
+      "i",
+      "sub",
+      "sup",
+      "small",
+    ]);
     if (!inlineTags.has(tag)) return false;
     if (!isInlineOnlyContainer(child)) return false;
   }
@@ -609,13 +671,25 @@ function collectTextNodes(el: HTMLElement): Text[] {
   return nodes;
 }
 
-function setLeafShown(leaf: TextLeaf, count: number, highlightSet: HighlightLike | null) {
+function setLeafShown(
+  leaf: TextLeaf,
+  count: number,
+  highlightSet: HighlightLike | null,
+) {
   if (count === leaf.shown) return;
+  const wasZero = leaf.shown === 0;
   leaf.shown = count;
   const done = count >= leaf.chars.length;
 
   if (leaf.rest && highlightSet) {
+    if (wasZero && count > 0) {
+      leaf.el.classList.remove("rv-pending");
+      if (!done) {
+        highlightSet.add(leaf.rest);
+      }
+    }
     if (done) {
+      leaf.el.classList.remove("rv-pending");
       highlightSet.delete(leaf.rest);
       return;
     }
@@ -629,6 +703,9 @@ function setLeafShown(leaf: TextLeaf, count: number, highlightSet: HighlightLike
       remaining -= node.length;
     }
   } else {
+    if (wasZero && count > 0) {
+      leaf.el.classList.remove("rv-pending");
+    }
     leaf.el.style.clipPath = done
       ? ""
       : `inset(0 ${((1 - count / Math.max(leaf.chars.length, 1)) * 100).toFixed(1)}% 0 0)`;
@@ -640,19 +717,28 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     return () => {};
   }
 
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const docEl = document.documentElement;
+  const reducedMotion = window.matchMedia(
+    "(prefers-reduced-motion: reduce)",
+  ).matches;
   const splashEl = root.querySelector<HTMLElement>("[data-splash-emblem]");
 
   if (reducedMotion) {
+    docEl.classList.remove("is-preparing");
     if (splashEl) {
       splashEl.classList.remove("is-active");
       splashEl.classList.add("is-done");
     }
-    root.querySelectorAll<HTMLElement>("[data-highlight], .chart-area").forEach((el) => {
-      el.classList.add("is-lit");
-    });
+    root
+      .querySelectorAll<HTMLElement>("[data-highlight], .chart-area")
+      .forEach((el) => {
+        el.classList.add("is-lit");
+      });
     return () => {};
   }
+
+  // Ensure sections stay hidden during initial font prep (also covers SPA navigation to /)
+  docEl.classList.add("is-preparing");
 
   let destroyed = false;
   const highlightSupport = getHighlightSupport();
@@ -685,7 +771,9 @@ export function initSwarmReveal(root: HTMLElement): () => void {
   let splashPeelAt = 0;
   let lastScrollAt = -Infinity;
 
-  const sectionEls = Array.from(root.querySelectorAll<HTMLElement>("[data-section]"));
+  const sectionEls = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-section]"),
+  );
   const heroSection =
     sectionEls.find((s) => s.hasAttribute("data-hero")) ??
     sectionEls.find((s) => !s.matches("header, footer")) ??
@@ -752,14 +840,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     }
 
     const cap = maxActiveHands();
-    const spawnPenalty =
-      activeHands.length < cap
-        ? TIMING.newHandPenaltyMs
-        : activeHands.length < cap + 3
-          ? TIMING.extraHandPenaltyMs
-          : Infinity;
-
-    if (spawnPenalty < Infinity) {
+    if (activeHands.length < cap) {
       const edgePt = nearestEdgePoint(targetPt);
       const edgeTravel = travelMs(
         Math.hypot(targetPt.x - edgePt.x, targetPt.y - edgePt.y),
@@ -767,17 +848,37 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       );
       const spawnArrival = Math.max(now, desiredStart - edgeTravel) + edgeTravel;
 
-      if (!bestHand || spawnArrival + spawnPenalty < Math.max(bestArrival, desiredStart)) {
+      if (
+        !bestHand ||
+        spawnArrival + TIMING.newHandPenaltyMs <
+          Math.max(bestArrival, desiredStart)
+      ) {
         const hand = new Hand(handsOverlay, nextCastIdx++, edgePt, now);
         activeHands.push(hand);
         bestHand = hand;
       }
     }
 
-    const chosen = bestHand!;
+    const chosen = bestHand ?? (exclude.length > 0 ? acquireHand(targetPt, desiredStart) : null);
+    if (!chosen) {
+      throw new Error("No cursor hand available in swarm pool.");
+    }
     idleSince.delete(chosen);
     currentScope?.hands.add(chosen);
     return chosen;
+  }
+
+  function reuseOrAcquireHand(
+    preferredHand: Hand | null,
+    targetPt: Point,
+    desiredStart: number,
+  ): Hand {
+    if (preferredHand && activeHands.includes(preferredHand)) {
+      idleSince.delete(preferredHand);
+      currentScope?.hands.add(preferredHand);
+      return preferredHand;
+    }
+    return acquireHand(targetPt, desiredStart);
   }
 
   function queueMove(
@@ -796,7 +897,14 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       now,
       desiredStart - travelMs(dist, targetSize) * 1.05,
     );
-    const end = scheduleHumanMove(hand, target, plannedStart, targetSize, tool);
+    const end = scheduleHumanMove(
+      hand,
+      target,
+      plannedStart,
+      targetSize,
+      tool,
+      currentScope,
+    );
     hand.free = end;
     return end;
   }
@@ -808,7 +916,11 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     tool: CursorTool,
     down = false,
   ) {
-    hand.acts.push({ t0, t1, from: hand.at, to: hand.at, tool, down });
+    pushAction(
+      hand,
+      { t0, t1, from: hand.at, to: hand.at, tool, down },
+      currentScope,
+    );
     hand.free = Math.max(hand.free, t1);
   }
 
@@ -821,46 +933,51 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     down = false,
     ease?: (t: number) => number,
   ) {
-    hand.acts.push({
-      t0,
-      t1,
-      from: hand.at,
-      to: target,
-      tool,
-      down,
-      ease,
-      bow: 0,
-    });
+    pushAction(
+      hand,
+      {
+        t0,
+        t1,
+        from: hand.at,
+        to: target,
+        tool,
+        down,
+        ease,
+        bow: 0,
+      },
+      currentScope,
+    );
     hand.at = target;
     hand.free = Math.max(hand.free, t1);
   }
 
-  function retireHand(hand: Hand, now: number) {
+  function retireHand(hand: Hand, now: number, immediate = false) {
     const idx = activeHands.indexOf(hand);
     if (idx !== -1) activeHands.splice(idx, 1);
     idleSince.delete(hand);
 
+    if (immediate) {
+      hand.el.remove();
+      return;
+    }
+
     const fromPt = hand.pos;
-    const driftAngle = Math.random() * Math.PI * 2;
-    const driftPt: Point = {
-      x: fromPt.x + Math.cos(driftAngle) * 14,
-      y: fromPt.y + Math.sin(driftAngle) * 14,
-    };
-    const end = now + 220;
+    const edgePt = nearestEdgePoint(fromPt);
+    const dist = Math.hypot(edgePt.x - fromPt.x, edgePt.y - fromPt.y);
+    const end = now + travelMs(dist, 40) * 1.05;
     hand.setDown(false);
     hand.setNamed(false);
-    hand.el.classList.remove("is-visible");
     hand.acts = [
       {
         t0: now,
         t1: end,
         from: { at: fromPt },
-        to: { at: driftPt },
+        to: { at: edgePt },
         tool: "arrow",
-        bow: 0,
+        bow: 0.05 * (Math.random() < 0.5 ? -1 : 1),
       },
     ];
-    exitingHands.push({ hand, removeAt: end + 20 });
+    exitingHands.push({ hand, removeAt: end + 40 });
   }
 
   function tick(now: number) {
@@ -888,12 +1005,15 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       }
     }
 
-    // Update active hands & keep finished cursors calmly in place
+    // Update active hands & keep finished cursors calmly available for reuse
     for (let i = activeHands.length - 1; i >= 0; i -= 1) {
       const hand = activeHands[i];
       hand.update(now);
 
-      const lastEnd = Math.max(hand.free, hand.acts[hand.acts.length - 1]?.t1 ?? 0);
+      const lastEnd = Math.max(
+        hand.free,
+        hand.acts[hand.acts.length - 1]?.t1 ?? 0,
+      );
       if (lastEnd > now) continue;
 
       if (!idleSince.has(hand)) {
@@ -916,9 +1036,14 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         hand.pos.x > window.innerWidth + 8 ||
         hand.pos.y > window.innerHeight + 8;
 
-      const scrolledRecently = now - lastScrollAt < TIMING.scrollRetireMs && now - idleStart > 180;
-      if (now - idleStart > TIMING.idleRetireMs || outOfView || scrolledRecently) {
-        retireHand(hand, now);
+      const scrolledRecently =
+        now - lastScrollAt < TIMING.scrollRetireMs && now - idleStart > 180;
+      if (
+        now - idleStart > TIMING.idleRetireMs ||
+        outOfView ||
+        scrolledRecently
+      ) {
+        retireHand(hand, now, outOfView || scrolledRecently);
       }
     }
 
@@ -943,7 +1068,10 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     }
   }
 
-  function createSelectionBox(layer: HTMLDivElement, variant: "frame" | "text" = "frame") {
+  function createSelectionBox(
+    layer: HTMLDivElement,
+    variant: "frame" | "text" = "frame",
+  ) {
     const box = document.createElement("div");
     box.className = variant === "text" ? "rv-box rv-text" : "rv-box";
     box.style.display = "none";
@@ -1029,17 +1157,28 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     }
     scope.guides.clear();
 
+    // Only strip actions belonging to this flushed scope; preserve queued work for other visible sections
     for (const hand of scope.hands) {
-      if (activeHands.includes(hand)) {
-        hand.acts = [];
-        hand.setDown(false);
-        hand.setNamed(false);
-        hand.setTool("arrow");
-        hand.at = { at: hand.pos };
-        hand.free = now;
-        if (now - lastScrollAt < 350) {
-          retireHand(hand, now);
+      if (!activeHands.includes(hand)) continue;
+      const firstIdx = hand.acts.findIndex((a) => scope.acts.has(a));
+      if (firstIdx !== -1) {
+        const lastIdx = hand.acts.findLastIndex((a) => scope.acts.has(a));
+        hand.acts.splice(firstIdx, lastIdx - firstIdx + 1);
+        const prev = hand.acts[firstIdx - 1];
+        const next = hand.acts[firstIdx];
+        const anchor: Anchor = prev?.to ?? { at: hand.pos };
+        if (next) {
+          if (next.from !== next.to) next.from = anchor;
+        } else {
+          hand.at = anchor;
+          hand.free = Math.max(prev?.t1 ?? now, now);
+          hand.setDown(false);
+          hand.setNamed(false);
+          hand.setTool("arrow");
         }
+      }
+      if (now - lastScrollAt < 350 && hand.acts.length === 0) {
+        retireHand(hand, now, true);
       }
     }
     scope.hands.clear();
@@ -1049,37 +1188,42 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     const frames = Array.from(section.querySelectorAll<HTMLElement>("[data-frame]"));
     frames.forEach((f) => f.classList.add("rv-hidden"));
 
-    const counts: CounterSpec[] = Array.from(section.querySelectorAll<HTMLElement>("[data-count]")).map(
-      (el) => {
-        const targetStr = el.dataset.count ?? el.textContent ?? "0";
-        const { num: targetNum } = parseCounterParts(targetStr);
-        const fromRaw = el.dataset.countFrom;
-        const fromNum = fromRaw !== undefined ? Number.parseFloat(fromRaw) : 0;
+    const counts: CounterSpec[] = Array.from(
+      section.querySelectorAll<HTMLElement>("[data-count]"),
+    ).map((el) => {
+      const targetStr = el.dataset.count ?? el.textContent ?? "0";
+      const { num: targetNum } = parseCounterParts(targetStr);
+      const fromRaw = el.dataset.countFrom;
+      const fromNum = fromRaw !== undefined ? Number.parseFloat(fromRaw) : 0;
 
-        el.style.display = "inline-block";
-        const targetW = el.getBoundingClientRect().width;
-        el.textContent = formatCounterValue(fromNum, targetStr);
-        const fromW = el.getBoundingClientRect().width;
-        const maxW = Math.ceil(Math.max(targetW, fromW));
-        if (maxW > 0) {
-          el.style.minWidth = `${maxW}px`;
-        }
+      el.style.display = "inline-block";
+      const targetW = el.getBoundingClientRect().width;
+      el.textContent = formatCounterValue(fromNum, targetStr);
+      const fromW = el.getBoundingClientRect().width;
+      const maxW = Math.ceil(Math.max(targetW, fromW));
+      if (maxW > 0) {
+        el.style.minWidth = `${maxW}px`;
+      }
 
-        const major = Boolean(el.closest("article") && !el.closest("ul") && maxW >= 26);
-        return { el, targetStr, targetNum, fromNum, major };
-      },
+      const inStage = Boolean(el.closest(".stage-ui"));
+      const major = Boolean(
+        !inStage && el.closest("article") && !el.closest("ul") && maxW >= 26,
+      );
+      return { el, targetStr, targetNum, fromNum, major, inStage };
+    });
+
+    const bars: BarSpec[] = Array.from(
+      section.querySelectorAll<HTMLElement>("[data-bar]"),
+    ).map((el) => {
+      const targetWidth = el.dataset.bar ?? el.style.width ?? "100%";
+      const targetPct = Number.parseFloat(targetWidth) || 100;
+      el.style.width = "0%";
+      return { el, targetWidth, targetPct };
+    });
+
+    const lights = Array.from(
+      section.querySelectorAll<HTMLElement>("[data-highlight]"),
     );
-
-    const bars: BarSpec[] = Array.from(section.querySelectorAll<HTMLElement>("[data-bar]")).map(
-      (el) => {
-        const targetWidth = el.dataset.bar ?? el.style.width ?? "100%";
-        const targetPct = Number.parseFloat(targetWidth) || 100;
-        el.style.width = "0%";
-        return { el, targetWidth, targetPct };
-      },
-    );
-
-    const lights = Array.from(section.querySelectorAll<HTMLElement>("[data-highlight]"));
 
     const charts: ChartPlan[] = [];
     section.querySelectorAll<HTMLElement>("[data-line]").forEach((wrap) => {
@@ -1131,7 +1275,9 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     const seenElements = new Set<HTMLElement>();
 
     const candidates = Array.from(
-      section.querySelectorAll<HTMLElement>("h1, h2, h3, p, li, blockquote, a, button, span, div"),
+      section.querySelectorAll<HTMLElement>(
+        "h1, h2, h3, p, li, blockquote, a, button, span, div",
+      ),
     );
 
     for (const el of candidates) {
@@ -1160,14 +1306,18 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       seenElements.add(el);
       el.querySelectorAll<HTMLElement>("*").forEach((c) => seenElements.add(c));
 
-      const isHeading = el.matches("h1, h2") && !el.closest(".stage-ui");
-      const hasHighlight = Boolean(el.querySelector("[data-highlight]") || el.matches("[data-highlight]"));
+      const inStage = Boolean(el.closest(".stage-ui"));
+      const withHand = !inStage;
+      const isHeading = el.matches("h1, h2") && !inStage;
+      const hasHighlight = Boolean(
+        el.querySelector("[data-highlight]") || el.matches("[data-highlight]"),
+      );
 
       let rest: Range | null = null;
+      el.classList.add("rv-pending");
       if (highlightSet) {
         rest = document.createRange();
         rest.selectNodeContents(el);
-        highlightSet.add(rest);
       } else {
         el.setAttribute("data-rv-clip", "");
         el.style.setProperty("--rv-clip-pct", "100%");
@@ -1185,7 +1335,8 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         rest,
         nodes,
         shown: 0,
-        framed: !el.closest(".stage-ui") && (isHeading || el.matches("p:not(article p)")),
+        withHand,
+        framed: withHand && (isHeading || el.matches("p:not(article p)")),
         isHeading,
         hasHighlight,
         shortLabel: trimmed.length <= 36 && !isHeading,
@@ -1195,13 +1346,18 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     return { frames, leaves, counts, bars, lights, charts };
   }
 
-  function runGuideLines(section: HTMLElement, layer: HTMLDivElement, startAt: number) {
+  function runGuideLines(
+    section: HTMLElement,
+    layer: HTMLDivElement,
+    startAt: number,
+  ): number {
     const wrap = section.classList.contains("editorial-wrap")
       ? section
       : (section.querySelector<HTMLElement>(".editorial-wrap") ?? section);
     const cs = getComputedStyle(wrap);
     const padL = Number.parseFloat(cs.paddingLeft) || 0;
     const padR = Number.parseFloat(cs.paddingRight) || 0;
+    let maxGuideEnd = startAt;
 
     const drawGuide = (
       horizontal: boolean,
@@ -1210,7 +1366,9 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       tStart: number,
     ) => {
       const guide = document.createElement("i");
-      guide.className = horizontal ? "rv-guide rv-guide--h" : "rv-guide rv-guide--v";
+      guide.className = horizontal
+        ? "rv-guide rv-guide--h"
+        : "rv-guide rv-guide--v";
       guide.style.display = "none";
       layer.appendChild(guide);
       currentScope?.guides.add(guide);
@@ -1221,11 +1379,20 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       const dragStart = Math.max(arriveT + settlePause() * 0.75, tStart);
       const endPt = getEnd();
       const dist = Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y);
-      const dragEnd = dragStart + Math.min(360, Math.max(190, travelMs(dist, 40) * 1.2));
+      const dragEnd =
+        dragStart + Math.min(440, Math.max(240, travelMs(dist, 40) * 1.15));
 
       queueHold(hand, arriveT, dragStart, "cross", false);
-      queueDrag(hand, { get: getEnd }, dragStart, dragEnd, "cross", true, easePointer);
-      queueHold(hand, dragEnd, dragEnd + 50, "cross", false);
+      queueDrag(
+        hand,
+        { get: getEnd },
+        dragStart,
+        dragEnd,
+        "cross",
+        true,
+        easePointer,
+      );
+      queueHold(hand, dragEnd, dragEnd + 60, "cross", false);
 
       addDriver(dragStart, dragEnd, () => {
         const sr = section.getBoundingClientRect();
@@ -1244,6 +1411,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       });
 
       addEvent(dragEnd + TIMING.guideLingerMs, () => fadeRemoveGuide(guide));
+      maxGuideEnd = Math.max(maxGuideEnd, dragEnd);
     };
 
     const viewportBounds = () => {
@@ -1259,8 +1427,14 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     if (padL >= 8) {
       drawGuide(
         false,
-        () => ({ x: wrap.getBoundingClientRect().left + padL, y: viewportBounds().top }),
-        () => ({ x: wrap.getBoundingClientRect().left + padL, y: viewportBounds().bottom }),
+        () => ({
+          x: wrap.getBoundingClientRect().left + padL,
+          y: viewportBounds().top,
+        }),
+        () => ({
+          x: wrap.getBoundingClientRect().left + padL,
+          y: viewportBounds().bottom,
+        }),
         startAt,
       );
     }
@@ -1268,9 +1442,15 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     if (padR >= 8) {
       drawGuide(
         false,
-        () => ({ x: wrap.getBoundingClientRect().right - padR, y: viewportBounds().top }),
-        () => ({ x: wrap.getBoundingClientRect().right - padR, y: viewportBounds().bottom }),
-        startAt + 45,
+        () => ({
+          x: wrap.getBoundingClientRect().right - padR,
+          y: viewportBounds().top,
+        }),
+        () => ({
+          x: wrap.getBoundingClientRect().right - padR,
+          y: viewportBounds().bottom,
+        }),
+        startAt + 60,
       );
     }
 
@@ -1281,9 +1461,11 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         true,
         () => ({ x: viewportBounds().left, y: getY() }),
         () => ({ x: viewportBounds().right, y: getY() }),
-        startAt + 75,
+        startAt + 110,
       );
     }
+
+    return maxGuideEnd;
   }
 
   function animateFrame(
@@ -1296,41 +1478,63 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     const r = frame.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) {
       addEvent(startAt, () => frame.classList.remove("rv-hidden"));
-      return { endAt: startAt, hand: null };
+      return { endAt: startAt, hand: preferredHand };
     }
 
     const topLeft: Anchor = { el: frame, fx: 0, fy: 0 };
     const bottomRight: Anchor = { el: frame, fx: 1, fy: 1 };
-    const hand =
-      preferredHand && preferredHand.free <= startAt + 280
-        ? preferredHand
-        : acquireHand(resolveAnchor(topLeft), startAt);
-    idleSince.delete(hand);
-    currentScope?.hands.add(hand);
+    const hand = reuseOrAcquireHand(
+      preferredHand,
+      resolveAnchor(topLeft),
+      startAt,
+    );
 
-    const arriveT = queueMove(hand, topLeft, startAt, Math.min(r.width, r.height, 44), "cross");
+    const arriveT = queueMove(
+      hand,
+      topLeft,
+      startAt,
+      Math.min(r.width, r.height, 44),
+      "cross",
+    );
     const dragStart = Math.max(arriveT + settlePause() * 0.8, startAt);
     const dragEnd = dragStart + frameDragMs(r.width, r.height);
 
     queueHold(hand, arriveT, dragStart, "cross", false);
-    queueDrag(hand, bottomRight, dragStart, dragEnd, "cross", true, easePointer);
-    queueHold(hand, dragEnd, dragEnd + 55, "cross", false);
+    queueDrag(
+      hand,
+      bottomRight,
+      dragStart,
+      dragEnd,
+      "cross",
+      true,
+      easePointer,
+    );
+    queueHold(hand, dragEnd, dragEnd + 65, "cross", false);
 
     const { box, badge } = createSelectionBox(layer, "frame");
 
     addDriver(dragStart, dragEnd, (rawP) => {
       const p = easePointer(rawP);
       const live = frame.getBoundingClientRect();
-      positionBox(section, box, live.left, live.top, live.width * p, live.height * p);
+      positionBox(
+        section,
+        box,
+        live.left,
+        live.top,
+        live.width * p,
+        live.height * p,
+      );
       badge.textContent = `${Math.round(frame.offsetWidth * p)} × ${Math.round(frame.offsetHeight * p)}`;
     });
 
     addEvent(dragEnd, () => {
       frame.classList.remove("rv-hidden");
       frame.classList.add("rv-arrive");
-      frame.addEventListener("animationend", () => frame.classList.remove("rv-arrive"), {
-        once: true,
-      });
+      frame.addEventListener(
+        "animationend",
+        () => frame.classList.remove("rv-arrive"),
+        { once: true },
+      );
     });
 
     addEvent(dragEnd + TIMING.frameBoxLingerMs, () => {
@@ -1340,6 +1544,15 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     });
 
     return { endAt: dragEnd, hand };
+  }
+
+  function animateTextSilent(leaf: TextLeaf, startAt: number): number {
+    const dur = Math.min(Math.max(leaf.chars.length * 22, 180), 820);
+    const endAt = startAt + dur;
+    addDriver(startAt, endAt, (p) => {
+      setLeafShown(leaf, Math.round(p * leaf.chars.length), highlightSet);
+    });
+    return endAt;
   }
 
   function animateTextLeaf(
@@ -1354,27 +1567,30 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       get: () => {
         const range = document.createRange();
         range.selectNodeContents(leaf.el);
-        const rect = range.getClientRects()[0] ?? leaf.el.getBoundingClientRect();
-        return { x: rect.left + 1, y: rect.top + Math.min(rect.height, 22) * 0.5 };
+        const rect =
+          range.getClientRects()[0] ?? leaf.el.getBoundingClientRect();
+        return {
+          x: rect.left + 1,
+          y: rect.top + Math.min(rect.height, 22) * 0.5,
+        };
       },
     };
 
-    const hand =
-      preferredHand && preferredHand.free <= startAt + 220
-        ? preferredHand
-        : acquireHand(resolveAnchor(startPointAnchor), startAt);
-    idleSince.delete(hand);
-    currentScope?.hands.add(hand);
+    const hand = reuseOrAcquireHand(
+      preferredHand,
+      resolveAnchor(startPointAnchor),
+      startAt,
+    );
 
     const arriveT = queueMove(hand, startPointAnchor, startAt, 20, "ibeam");
-    const typeStart = Math.max(arriveT + settlePause() * 0.7, startAt) + 45;
+    const typeStart = Math.max(arriveT + settlePause() * 0.75, startAt) + 35;
 
-    queueHold(hand, arriveT, typeStart - 45, "ibeam", false);
-    queueHold(hand, typeStart - 45, typeStart, "ibeam", true);
+    queueHold(hand, arriveT, typeStart - 35, "ibeam", false);
+    queueHold(hand, typeStart - 35, typeStart, "ibeam", true);
 
-    const maxDur = leaf.isHeading ? 760 : leaf.shortLabel ? 460 : 1250;
-    const schedule = buildTypingSchedule(leaf.chars, 34, maxDur, allowTypo);
-    const typeEnd = typeStart + (schedule[schedule.length - 1]?.t ?? 260);
+    const maxDur = leaf.isHeading ? 720 : leaf.shortLabel ? 420 : 1020;
+    const schedule = buildTypingSchedule(leaf.chars, 32, maxDur, allowTypo);
+    const typeEnd = typeStart + (schedule[schedule.length - 1]?.t ?? 220);
 
     // Move cursor calmly slightly right/down near the text as typing progresses
     queueDrag(
@@ -1382,11 +1598,11 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       {
         get: () => {
           const base = resolveAnchor(startPointAnchor);
-          return { x: base.x + 14, y: base.y + 15 };
+          return { x: base.x + 14, y: base.y + 16 };
         },
       },
-      typeStart + 70,
-      Math.max(typeStart + 340, typeEnd - 90),
+      typeStart + 90,
+      Math.max(typeStart + 400, typeEnd - 90),
       "ibeam",
       false,
     );
@@ -1398,7 +1614,14 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       range.selectNodeContents(leaf.el);
       const rect = range.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        positionBox(section, selection.box, rect.left - 2, rect.top - 1, rect.width + 4, rect.height + 2);
+        positionBox(
+          section,
+          selection.box,
+          rect.left - 2,
+          rect.top - 1,
+          rect.width + 4,
+          rect.height + 2,
+        );
       }
     };
 
@@ -1414,7 +1637,10 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     addDriver(typeStart, typeEnd, (progress, now) => {
       let stepIdx = -1;
       const elapsed = now - typeStart;
-      while (stepIdx + 1 < schedule.length && schedule[stepIdx + 1].t <= elapsed) {
+      while (
+        stepIdx + 1 < schedule.length &&
+        schedule[stepIdx + 1].t <= elapsed
+      ) {
         stepIdx += 1;
       }
       const step = progress < 1 ? schedule[stepIdx] : undefined;
@@ -1472,15 +1698,26 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         },
       };
       const moveEnd = queueMove(hand, cornerAnchor, typeEnd, 14, "resize");
-      const resizeStart = Math.max(moveEnd, typeEnd) + settlePause() * 0.75;
+      const resizeStart =
+        Math.max(moveEnd, typeEnd) + settlePause() * 0.75;
       const resizeEnd = resizeStart + TIMING.headingResizeDurationMs;
 
       queueHold(hand, moveEnd, resizeStart, "resize", false);
-      queueDrag(hand, cornerAnchor, resizeStart, resizeEnd, "resize", true, () => 1);
-      queueHold(hand, resizeEnd, resizeEnd + 65, "resize", false);
+      queueDrag(
+        hand,
+        cornerAnchor,
+        resizeStart,
+        resizeEnd,
+        "resize",
+        true,
+        () => 1,
+      );
+      queueHold(hand, resizeEnd, resizeEnd + 75, "resize", false);
 
       addDriver(resizeStart, resizeEnd, (p) => {
-        const s = TIMING.headingStartScale + (1 - TIMING.headingStartScale) * easePointer(p);
+        const s =
+          TIMING.headingStartScale +
+          (1 - TIMING.headingStartScale) * easePointer(p);
         leaf.el.style.scale = s.toFixed(4);
         updateSelectionBox();
       });
@@ -1501,7 +1738,9 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     }
 
     if (selection) {
-      addEvent(typeEnd + TIMING.textBoxLingerMs, () => slowFadeRemoveBox(selection.box));
+      addEvent(typeEnd + TIMING.textBoxLingerMs, () =>
+        slowFadeRemoveBox(selection.box),
+      );
     }
 
     return { endAt: typeEnd, hand };
@@ -1516,20 +1755,27 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     const leftAnchor: Anchor = { el: track, fx: 0, fy: 0.5 };
     const fillAnchor: Anchor = { el: track, fx: bar.targetPct / 100, fy: 0.5 };
 
-    const hand =
-      preferredHand && preferredHand.free <= startAt + 240
-        ? preferredHand
-        : acquireHand(resolveAnchor(leftAnchor), startAt);
-    idleSince.delete(hand);
-    currentScope?.hands.add(hand);
+    const hand = reuseOrAcquireHand(
+      preferredHand,
+      resolveAnchor(leftAnchor),
+      startAt,
+    );
 
     const arriveT = queueMove(hand, leftAnchor, startAt, 16, "resize");
     const dragStart = Math.max(arriveT + settlePause() * 0.7, startAt);
     const dragEnd = dragStart + TIMING.barFillDurationMs;
 
     queueHold(hand, arriveT, dragStart, "resize", false);
-    queueDrag(hand, fillAnchor, dragStart, dragEnd, "resize", true, easeOutQuart);
-    queueHold(hand, dragEnd, dragEnd + 50, "resize", false);
+    queueDrag(
+      hand,
+      fillAnchor,
+      dragStart,
+      dragEnd,
+      "resize",
+      true,
+      easeOutQuart,
+    );
+    queueHold(hand, dragEnd, dragEnd + 60, "resize", false);
 
     addDriver(dragStart, dragEnd, (p) => {
       const val = bar.targetPct * easeOutQuart(p);
@@ -1543,19 +1789,20 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     counter: CounterSpec,
     startAt: number,
     preferredHand: Hand | null,
-  ): number {
+  ): { endAt: number; hand: Hand | null } {
     let cStart = startAt;
+    let hand: Hand | null = preferredHand;
+
     if (counter.major) {
       const targetAnchor: Anchor = { el: counter.el, fx: 0.5, fy: 0.5 };
-      const hand =
-        preferredHand && preferredHand.free <= startAt + 240
-          ? preferredHand
-          : acquireHand(resolveAnchor(targetAnchor), startAt);
-      idleSince.delete(hand);
-      currentScope?.hands.add(hand);
+      hand = reuseOrAcquireHand(
+        preferredHand,
+        resolveAnchor(targetAnchor),
+        startAt,
+      );
       const arriveT = queueMove(hand, targetAnchor, startAt, 24, "arrow");
-      cStart = Math.max(arriveT + 30, startAt);
-      queueHold(hand, cStart, cStart + TIMING.countDurationMs * 0.5, "arrow", true);
+      cStart = Math.max(arriveT + 40, startAt);
+      queueHold(hand, cStart, cStart + TIMING.countDurationMs * 0.55, "arrow", true);
     }
 
     const cEnd = cStart + TIMING.countDurationMs;
@@ -1563,46 +1810,51 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       if (p >= 1) {
         counter.el.textContent = counter.targetStr;
       } else {
-        const cur = counter.fromNum + (counter.targetNum - counter.fromNum) * easeOutQuart(p);
+        const cur =
+          counter.fromNum +
+          (counter.targetNum - counter.fromNum) * easeOutQuart(p);
         counter.el.textContent = formatCounterValue(cur, counter.targetStr);
       }
     });
-    return cEnd;
+
+    return { endAt: cEnd, hand };
   }
 
   function animateChart(
     chart: ChartPlan,
     startAt: number,
     preferredHand: Hand | null,
-  ): number {
+  ): { endAt: number; hand: Hand | null } {
     // 1. Sweep horizontal grid lines in crisply
     chart.gridLines.forEach((line, idx) => {
-      const gStart = startAt + idx * 65;
-      const gEnd = gStart + 360;
+      const gStart = startAt + idx * 50;
+      const gEnd = gStart + 280;
       addDriver(gStart, gEnd, (p) => {
         const t = easePointer(p);
-        line.style.clipPath = p < 1 ? `inset(0 ${((1 - t) * 100).toFixed(1)}% 0 0)` : "";
+        line.style.clipPath =
+          p < 1 ? `inset(0 ${((1 - t) * 100).toFixed(1)}% 0 0)` : "";
       });
     });
 
     // 2. Sweep cold-scan reference dashed curve
     chart.refPaths.forEach((refPath, idx) => {
-      const rStart = startAt + 120 + idx * 70;
-      const rEnd = rStart + 560;
+      const rStart = startAt + 90 + idx * 55;
+      const rEnd = rStart + 420;
       addDriver(rStart, rEnd, (p) => {
         const t = easeInOutSine(p);
-        refPath.style.clipPath = p < 1 ? `inset(0 ${((1 - t) * 100).toFixed(1)}% 0 0)` : "";
+        refPath.style.clipPath =
+          p < 1 ? `inset(0 ${((1 - t) * 100).toFixed(1)}% 0 0)` : "";
       });
     });
 
-    let maxEnd = startAt + 420;
+    let maxEnd = startAt + 320;
     let activePenHand: Hand | null = preferredHand;
 
-    // 3. Trace primary curve(s) with the pen cursor along exact SVG geometry
+    // 3. Trace primary curve(s) sequentially with the pen cursor along exact SVG geometry
     for (const curve of chart.primaryCurves) {
       const totalLen = curve.getTotalLength();
       if (!Number.isFinite(totalLen) || totalLen <= 1) {
-        addEvent(startAt + 160, () => {
+        addEvent(startAt + 110, () => {
           curve.style.clipPath = "";
         });
         continue;
@@ -1623,46 +1875,57 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         const sy = a.y + (b.y - a.y) * frac;
         const ctm = curve.getScreenCTM();
         return ctm
-          ? { x: ctm.a * sx + ctm.c * sy + ctm.e, y: ctm.b * sx + ctm.d * sy + ctm.f }
+          ? {
+              x: ctm.a * sx + ctm.c * sy + ctm.e,
+              y: ctm.b * sx + ctm.d * sy + ctm.f,
+            }
           : { x: sx, y: sy };
       };
 
       const startAnchor: Anchor = { get: () => pointAt(0) };
-      const hand =
-        activePenHand && activePenHand.free <= startAt + 240
-          ? activePenHand
-          : acquireHand(resolveAnchor(startAnchor), startAt + 140);
-      idleSince.delete(hand);
-      currentScope?.hands.add(hand);
+      const curveStart = Math.max(startAt + 95, activePenHand ? activePenHand.free : 0);
+      const hand = reuseOrAcquireHand(
+        activePenHand,
+        resolveAnchor(startAnchor),
+        curveStart,
+      );
       activePenHand = hand;
 
-      const arriveT = queueMove(hand, startAnchor, startAt + 140, 16, "pen");
-      const drawStart = Math.max(arriveT + settlePause() * 0.75, startAt + 140);
+      const arriveT = queueMove(hand, startAnchor, curveStart, 16, "pen");
+      const drawStart = Math.max(arriveT + settlePause() * 0.75, curveStart);
       const drawEnd = drawStart + TIMING.lineTraceDurationMs;
 
       queueHold(hand, arriveT, drawStart, "pen", false);
-      hand.acts.push({
-        t0: drawStart,
-        t1: drawEnd,
-        from: startAnchor,
-        to: startAnchor,
-        tool: "pen",
-        down: true,
-        path: (progress) => pointAt(easeInOutSine(progress)),
-      });
+      pushAction(
+        hand,
+        {
+          t0: drawStart,
+          t1: drawEnd,
+          from: startAnchor,
+          to: startAnchor,
+          tool: "pen",
+          down: true,
+          path: (progress) => pointAt(easeInOutSine(progress)),
+        },
+        currentScope,
+      );
       hand.at = { get: () => pointAt(1) };
       hand.free = drawEnd;
 
       addDriver(drawStart, drawEnd, (rawT) => {
         const t = easeInOutSine(rawT);
-        const idx = Math.min(Math.floor(t * (samples.length - 1)), samples.length - 2);
+        const idx = Math.min(
+          Math.floor(t * (samples.length - 1)),
+          samples.length - 2,
+        );
         const frac = t * (samples.length - 1) - idx;
         const x = samples[idx].x + (samples[idx + 1].x - samples[idx].x) * frac;
         curve.style.clipPath =
-          rawT < 1 ? `inset(0 ${((1 - x / viewBoxWidth) * 100).toFixed(1)}% 0 0)` : "";
+          rawT < 1
+            ? `inset(0 ${((1 - x / viewBoxWidth) * 100).toFixed(1)}% 0 0)`
+            : "";
       });
 
-      // Reveal highlight dot right as pen passes P95
       const dotTrigger = drawStart + TIMING.lineTraceDurationMs * 0.72;
       chart.dots.forEach((dot) => {
         addEvent(dotTrigger, () => {
@@ -1671,12 +1934,11 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         });
       });
 
-      // Light up area fill & axis labels as curve completes
-      addEvent(drawEnd - 120, () => {
+      addEvent(drawEnd - 90, () => {
         chart.areas.forEach((a) => a.classList.add("is-lit"));
       });
       chart.labels.forEach((label, idx) => {
-        addEvent(drawStart + 180 + idx * 140, () => {
+        addEvent(drawStart + 140 + idx * 100, () => {
           label.style.opacity = "1";
           label.style.transform = "translateY(0)";
         });
@@ -1685,7 +1947,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       maxEnd = Math.max(maxEnd, drawEnd);
     }
 
-    return maxEnd;
+    return { endAt: maxEnd, hand: activePenHand };
   }
 
   function runBucket(
@@ -1695,118 +1957,365 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     startAt: number,
     isHeroSection: boolean,
   ): number {
-    const frameEndTimes = new Map<HTMLElement, number>();
-    const frameHands = new Map<HTMLElement, Hand | null>();
+    // Group all elements by their nearest enclosing frame inside this bucket
+    const childrenByParent = new Map<HTMLElement | null, BucketChild[]>();
+    const addChild = (parent: HTMLElement | null, child: BucketChild) => {
+      let list = childrenByParent.get(parent);
+      if (!list) {
+        list = [];
+        childrenByParent.set(parent, list);
+      }
+      list.push(child);
+    };
 
-    let topFrameOrder = 0;
-    const nestedCounts = new Map<HTMLElement, number>();
     for (const frame of bucket.frames) {
-      const parentFrame = bucket.frames.findLast((p) => p !== frame && p.contains(frame));
-      let frameStart: number;
-      let preferred: Hand | null = null;
-      if (parentFrame) {
-        const order = nestedCounts.get(parentFrame) ?? 0;
-        nestedCounts.set(parentFrame, order + 1);
-        frameStart = (frameEndTimes.get(parentFrame) ?? startAt) + 55 + order * 60;
-        preferred = frameHands.get(parentFrame) ?? null;
-      } else {
-        frameStart = startAt + topFrameOrder++ * TIMING.frameStaggerMs;
-      }
-
-      const { endAt, hand } = animateFrame(section, layer, frame, frameStart, preferred);
-      frameEndTimes.set(frame, endAt);
-      frameHands.set(frame, hand);
+      const parent =
+        bucket.frames.findLast((p) => p !== frame && p.contains(frame)) ?? null;
+      addChild(parent, { kind: "frame", frame, el: frame });
     }
-
-    let maxEnd = Math.max(startAt, ...frameEndTimes.values());
-    const frameLeafIndex = new Map<HTMLElement | null, number>();
-    const frameLastHand = new Map<HTMLElement | null, Hand | null>();
-
-    for (let i = 0; i < bucket.leaves.length; i += 1) {
-      const leaf = bucket.leaves[i];
-      const enclosingFrame = bucket.frames.findLast((f) => f.contains(leaf.el)) ?? null;
-      const idxInOwner = frameLeafIndex.get(enclosingFrame) ?? 0;
-      frameLeafIndex.set(enclosingFrame, idxInOwner + 1);
-
-      const ownerBase = enclosingFrame
-        ? (frameEndTimes.get(enclosingFrame) ?? startAt) + 50
-        : startAt + 45;
-      const leafStart = ownerBase + idxInOwner * 75;
-
-      if (leaf.el.getClientRects().length === 0) {
-        addEvent(leafStart, () => setLeafShown(leaf, leaf.chars.length, highlightSet));
-        continue;
-      }
-
-      const preferred =
-        frameLastHand.get(enclosingFrame) ??
-        (enclosingFrame ? (frameHands.get(enclosingFrame) ?? null) : null);
-      const allowTypo = isHeroSection && !leaf.isHeading && leaf.el.matches("p");
-      const { endAt, hand } = animateTextLeaf(
-        section,
-        layer,
-        leaf,
-        leafStart,
-        preferred,
-        allowTypo,
-      );
-      frameLastHand.set(enclosingFrame, hand);
-      maxEnd = Math.max(maxEnd, endAt);
+    for (const leaf of bucket.leaves) {
+      const parent =
+        bucket.frames.findLast((f) => f.contains(leaf.el)) ?? null;
+      addChild(parent, { kind: "leaf", leaf, el: leaf.el });
     }
-
-    // Animate side/progress bars with cursor drag
-    const frameBarCount = new Map<HTMLElement | null, number>();
     for (const bar of bucket.bars) {
-      const enclosingFrame = bucket.frames.findLast((f) => f.contains(bar.el)) ?? null;
-      const order = frameBarCount.get(enclosingFrame) ?? 0;
-      frameBarCount.set(enclosingFrame, order + 1);
-
-      const bStart =
-        (enclosingFrame ? (frameEndTimes.get(enclosingFrame) ?? startAt) + 80 : startAt + 80) +
-        order * 115;
-      const preferred =
-        frameLastHand.get(enclosingFrame) ??
-        (enclosingFrame ? (frameHands.get(enclosingFrame) ?? null) : null);
-      const { endAt, hand } = animateBar(bar, bStart, preferred);
-      frameLastHand.set(enclosingFrame, hand);
-      maxEnd = Math.max(maxEnd, endAt);
+      const parent = bucket.frames.findLast((f) => f.contains(bar.el)) ?? null;
+      addChild(parent, { kind: "bar", bar, el: bar.el });
     }
-
-    // Animate increment & decrement numbers
-    const frameCountOrder = new Map<HTMLElement | null, number>();
-    for (const c of bucket.counts) {
-      const enclosingFrame = bucket.frames.findLast((f) => f.contains(c.el)) ?? null;
-      const order = frameCountOrder.get(enclosingFrame) ?? 0;
-      frameCountOrder.set(enclosingFrame, order + 1);
-
-      const cStart =
-        (enclosingFrame ? (frameEndTimes.get(enclosingFrame) ?? startAt) + 70 : startAt + 50) +
-        order * 85;
-      const preferred =
-        frameLastHand.get(enclosingFrame) ??
-        (enclosingFrame ? (frameHands.get(enclosingFrame) ?? null) : null);
-      const cEnd = animateCounter(c, cStart, preferred);
-      maxEnd = Math.max(maxEnd, cEnd);
+    for (const count of bucket.counts) {
+      const parent =
+        bucket.frames.findLast((f) => f.contains(count.el)) ?? null;
+      addChild(parent, { kind: "count", count, el: count.el });
     }
-
-    // Animate SVG charts (grid lines, reference path, pen-traced curve, dots, labels, area)
     for (const chart of bucket.charts) {
-      const enclosingFrame = bucket.frames.findLast((f) => f.contains(chart.wrap)) ?? null;
-      const chartStart = enclosingFrame
-        ? (frameEndTimes.get(enclosingFrame) ?? startAt) + 80
-        : startAt + 80;
-      const preferred =
-        frameLastHand.get(enclosingFrame) ??
-        (enclosingFrame ? (frameHands.get(enclosingFrame) ?? null) : null);
-      const chartEnd = animateChart(chart, chartStart, preferred);
-      maxEnd = Math.max(maxEnd, chartEnd);
+      const parent =
+        bucket.frames.findLast((f) => f.contains(chart.wrap)) ?? null;
+      addChild(parent, { kind: "chart", chart, el: chart.wrap });
     }
+
+    // Preserve exact visual DOM reading order inside every frame
+    for (const list of childrenByParent.values()) {
+      list.sort((a, b) => {
+        if (a.el === b.el) return 0;
+        const pos = a.el.compareDocumentPosition(b.el);
+        return pos & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+      });
+    }
+
+    function childAnchorPoint(child: BucketChild): Point {
+      const targetEl =
+        child.kind === "bar"
+          ? (child.bar.el.parentElement ?? child.bar.el)
+          : child.el;
+      const r = targetEl.getBoundingClientRect();
+      return { x: r.left, y: r.top + Math.min(r.height, 24) * 0.5 };
+    }
+
+    function runParallelTasks(
+      items: {
+        anchor: () => Point;
+        run: (tStart: number, hand: Hand) => { endAt: number; hand: Hand | null };
+      }[],
+      startAt: number,
+      baseHand: Hand | null,
+    ): { endAt: number; hand: Hand | null } {
+      const workerCount = Math.min(items.length >= 5 ? 3 : 2, items.length);
+      const laneHands: (Hand | null)[] = new Array(workerCount).fill(null);
+      const laneTimes: number[] = Array.from(
+        { length: workerCount },
+        (_, k) => startAt + k * 45,
+      );
+      const usedHands: Hand[] = [];
+
+      if (baseHand && activeHands.includes(baseHand)) {
+        laneHands[0] = baseHand;
+        usedHands.push(baseHand);
+      }
+
+      let maxEnd = startAt;
+      items.forEach((item, idx) => {
+        const lane = idx % workerCount;
+        let hand = laneHands[lane];
+        if (!hand || !activeHands.includes(hand)) {
+          hand = acquireHand(item.anchor(), laneTimes[lane], usedHands);
+          laneHands[lane] = hand;
+          if (!usedHands.includes(hand)) usedHands.push(hand);
+        }
+        const res = item.run(laneTimes[lane], hand);
+        if (res.hand && activeHands.includes(res.hand)) {
+          laneHands[lane] = res.hand;
+          if (!usedHands.includes(res.hand)) usedHands.push(res.hand);
+        }
+        laneTimes[lane] = res.endAt + TIMING.taskGapMs;
+        maxEnd = Math.max(maxEnd, res.endAt);
+      });
+
+      return { endAt: maxEnd, hand: laneHands[0] ?? baseHand };
+    }
+
+    // Sequential by default; fans out to 2–3 simultaneous cursors for dense same-kind runs
+    function executeNode(
+      parentFrame: HTMLElement | null,
+      tStart: number,
+      owningHand: Hand | null,
+    ): { endAt: number; hand: Hand | null } {
+      const children = childrenByParent.get(parentFrame) ?? [];
+      let cursorTime = tStart;
+      let nonHandTime = tStart;
+      let maxEnd = tStart;
+      let activeHand = owningHand;
+
+      const runLeafInstantOrSilent = (leaf: TextLeaf): boolean => {
+        if (leaf.el.getClientRects().length === 0) {
+          addEvent(cursorTime, () =>
+            setLeafShown(leaf, leaf.chars.length, highlightSet),
+          );
+          return true;
+        }
+        if (!leaf.withHand) {
+          const silentEnd = animateTextSilent(leaf, nonHandTime);
+          nonHandTime += 50;
+          maxEnd = Math.max(maxEnd, silentEnd);
+          return true;
+        }
+        return false;
+      };
+
+      const runCursorChild = (
+        child: BucketChild,
+        startAt: number,
+        hand: Hand | null,
+      ): { endAt: number; hand: Hand | null } => {
+        if (child.kind === "frame") {
+          const { endAt: frameEnd, hand: frameHand } = animateFrame(
+            section,
+            layer,
+            child.frame,
+            startAt,
+            hand,
+          );
+          const inner = executeNode(
+            child.frame,
+            frameEnd + TIMING.taskGapMs,
+            frameHand ?? hand,
+          );
+          return {
+            endAt: Math.max(frameEnd, inner.endAt),
+            hand: inner.hand ?? frameHand ?? hand,
+          };
+        }
+        if (child.kind === "leaf") {
+          const allowTypo =
+            isHeroSection && !child.leaf.isHeading && child.leaf.el.matches("p");
+          return animateTextLeaf(
+            section,
+            layer,
+            child.leaf,
+            startAt,
+            hand,
+            allowTypo,
+          );
+        }
+        if (child.kind === "bar") {
+          return animateBar(child.bar, startAt, hand);
+        }
+        if (child.kind === "count") {
+          return animateCounter(child.count, startAt, hand);
+        }
+        return animateChart(child.chart, startAt, hand);
+      };
+
+      const isBatchableCursorChild = (child: BucketChild): boolean => {
+        if (child.kind === "frame") {
+          return !(parentFrame !== null && parentFrame.classList.contains("stage-ui"));
+        }
+        if (child.kind === "leaf") {
+          return (
+            child.leaf.withHand &&
+            !child.leaf.isHeading &&
+            child.leaf.el.getClientRects().length > 0
+          );
+        }
+        if (child.kind === "count") {
+          return child.count.major;
+        }
+        return child.kind === "bar" || child.kind === "chart";
+      };
+
+      let i = 0;
+      while (i < children.length) {
+        const child = children[i];
+
+        if (
+          child.kind === "frame" &&
+          parentFrame !== null &&
+          parentFrame.classList.contains("stage-ui")
+        ) {
+          const paneStart = cursorTime;
+          const { endAt: frameEnd, hand } = animateFrame(
+            section,
+            layer,
+            child.frame,
+            paneStart,
+            activeHand === owningHand ? activeHand : null,
+          );
+          activeHand = null;
+          const inner = executeNode(
+            child.frame,
+            frameEnd + TIMING.taskGapMs,
+            hand,
+          );
+          cursorTime = paneStart + TIMING.frameStaggerMs;
+          maxEnd = Math.max(maxEnd, frameEnd, inner.endAt);
+          i += 1;
+          continue;
+        }
+
+        if (child.kind === "leaf" && runLeafInstantOrSilent(child.leaf)) {
+          i += 1;
+          continue;
+        }
+
+        if (child.kind === "count" && !child.count.major) {
+          const cStart = child.count.inStage ? nonHandTime : cursorTime;
+          const { endAt } = animateCounter(child.count, cStart, null);
+          if (child.count.inStage) nonHandTime += 45;
+          maxEnd = Math.max(maxEnd, endAt);
+          i += 1;
+          continue;
+        }
+
+        // Detect dense repeated metric rows: [leaf, (optional minor count), bar] x 3+
+        if (
+          child.kind === "leaf" &&
+          child.leaf.withHand &&
+          !child.leaf.isHeading &&
+          child.leaf.el.getClientRects().length > 0
+        ) {
+          const rows: { label: TextLeaf; count?: CounterSpec; bar: BarSpec }[] = [];
+          let j = i;
+          while (j < children.length) {
+            const cLabel = children[j];
+            if (
+              cLabel.kind !== "leaf" ||
+              !cLabel.leaf.withHand ||
+              cLabel.leaf.isHeading ||
+              cLabel.leaf.el.getClientRects().length === 0
+            ) {
+              break;
+            }
+            let nextIdx = j + 1;
+            let rowCount: CounterSpec | undefined;
+            const maybeCount = children[nextIdx];
+            if (maybeCount?.kind === "count" && !maybeCount.count.major) {
+              rowCount = maybeCount.count;
+              nextIdx += 1;
+            }
+            const maybeBar = children[nextIdx];
+            if (maybeBar?.kind === "bar") {
+              rows.push({
+                label: cLabel.leaf,
+                count: rowCount,
+                bar: maybeBar.bar,
+              });
+              j = nextIdx + 1;
+            } else {
+              break;
+            }
+          }
+
+          if (rows.length >= 3) {
+            const res = runParallelTasks(
+              rows.map((row) => ({
+                anchor: () => {
+                  const r = row.label.el.getBoundingClientRect();
+                  return { x: r.left, y: r.top + Math.min(r.height, 22) * 0.5 };
+                },
+                run: (rowStart, hand) => {
+                  const labelRes = animateTextLeaf(
+                    section,
+                    layer,
+                    row.label,
+                    rowStart,
+                    hand,
+                    false,
+                  );
+                  if (row.count) {
+                    const cntRes = animateCounter(row.count, labelRes.endAt, null);
+                    maxEnd = Math.max(maxEnd, cntRes.endAt);
+                  }
+                  return animateBar(
+                    row.bar,
+                    labelRes.endAt + TIMING.taskGapMs,
+                    labelRes.hand,
+                  );
+                },
+              })),
+              cursorTime,
+              activeHand,
+            );
+            activeHand = res.hand;
+            cursorTime = res.endAt + TIMING.taskGapMs;
+            maxEnd = Math.max(maxEnd, res.endAt);
+            i = j;
+            continue;
+          }
+        }
+
+        // Collect contiguous run of same-kind cursor-animated elements
+        if (isBatchableCursorChild(child)) {
+          const run: BucketChild[] = [child];
+          let j = i + 1;
+          while (
+            j < children.length &&
+            children[j].kind === child.kind &&
+            isBatchableCursorChild(children[j])
+          ) {
+            run.push(children[j]);
+            j += 1;
+          }
+
+          const inDenseList = Boolean(
+            child.el.closest("ul, ol, table") ||
+              parentFrame?.matches("ul, ol, table"),
+          );
+          const threshold =
+            child.kind === "leaf" ? (inDenseList ? 3 : 4) : 3;
+
+          if (run.length >= threshold) {
+            const res = runParallelTasks(
+              run.map((item) => ({
+                anchor: () => childAnchorPoint(item),
+                run: (itemStart, hand) => runCursorChild(item, itemStart, hand),
+              })),
+              cursorTime,
+              activeHand,
+            );
+            activeHand = res.hand;
+            cursorTime = res.endAt + TIMING.taskGapMs;
+            maxEnd = Math.max(maxEnd, res.endAt);
+            i = j;
+            continue;
+          }
+        }
+
+        const res = runCursorChild(child, cursorTime, activeHand);
+        activeHand = res.hand;
+        cursorTime = res.endAt + TIMING.taskGapMs;
+        maxEnd = Math.max(maxEnd, res.endAt);
+        i += 1;
+      }
+
+      return { endAt: maxEnd, hand: activeHand };
+    }
+
+    const { endAt } = executeNode(null, startAt, null);
 
     bucket.lights.forEach((el, idx) => {
-      addEvent(maxEnd - 60 + idx * 85, () => el.classList.add("is-lit"));
+      addEvent(endAt + 60 + idx * 65, () => el.classList.add("is-lit"));
     });
 
-    return maxEnd;
+    return endAt;
   }
 
   const deferredFrames = new Map<
@@ -1831,7 +2340,9 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     const vh = window.innerHeight;
     if (r.bottom <= 40 || r.top >= vh - 40) return false;
     const visibleH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
-    return visibleH >= Math.min(r.height * 0.5, vh * 0.45) || r.top <= vh * 0.45;
+    return (
+      visibleH >= Math.min(r.height * 0.5, vh * 0.45) || r.top <= vh * 0.45
+    );
   }
 
   const frameObserver = new IntersectionObserver(
@@ -1848,7 +2359,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         frameObserver.unobserve(frame);
         liveScopes.set(info.section, info.scope);
         currentScope = info.scope;
-        const baseAt = performance.now() + batchIdx * 85;
+        const baseAt = performance.now() + batchIdx * TIMING.frameStaggerMs;
         batchIdx += 1;
         runBucket(info.section, info.layer, info.bucket, baseAt, info.isHero);
         currentScope = null;
@@ -1886,6 +2397,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         f.classList.remove("rv-hidden", "rv-arrive");
       });
       plan.leaves.forEach((l) => {
+        l.el.classList.remove("rv-pending");
         l.el.style.scale = "";
         l.el.style.transformOrigin = "";
         setLeafShown(l, l.chars.length, highlightSet);
@@ -1943,7 +2455,14 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       const owner = topFrames.find((f) => f.contains(el)) ?? null;
       let b = buckets.get(owner);
       if (!b) {
-        b = { frames: [], leaves: [], counts: [], bars: [], lights: [], charts: [] };
+        b = {
+          frames: [],
+          leaves: [],
+          counts: [],
+          bars: [],
+          lights: [],
+          charts: [],
+        };
         buckets.set(owner, b);
       }
       return b;
@@ -1962,6 +2481,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       events: new Set(),
       drivers: new Set(),
       hands: new Set(),
+      acts: new WeakSet(),
       boxes: new Set(),
       slips: new Set(),
       guides: new Set(),
@@ -1982,16 +2502,26 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       const b = buckets.get(topFrame);
       if (!b) return;
       if (!isHeader && !isElementInViewport(topFrame)) {
-        deferredFrames.set(topFrame, { section, layer, bucket: b, isHero, scope });
+        deferredFrames.set(topFrame, {
+          section,
+          layer,
+          bucket: b,
+          isHero,
+          scope,
+        });
         frameObserver.observe(topFrame);
         return;
       }
+
+      const isStage = topFrame.classList.contains("stage-ui");
       const baseAt = isHero
-        ? Math.max(startAt + 140, splashPeelAt)
+        ? isStage
+          ? Math.max(startAt + 520, splashPeelAt + 50)
+          : Math.max(startAt + 70, splashPeelAt - 30)
         : isHeader
-          ? startAt + 45
-          : startAt + 85;
-      const delayOffset = visibleIdx * (isHeader ? 55 : isHero ? 75 : 85);
+          ? startAt + 40
+          : startAt + 110;
+      const delayOffset = visibleIdx * (isHeader ? 60 : TIMING.frameStaggerMs);
       visibleIdx += 1;
       runBucket(section, layer, b, baseAt + delayOffset, isHero);
     });
@@ -2004,7 +2534,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     const now = performance.now();
     const endAt = now + TIMING.splashDurationMs;
     heroStartAt = now + TIMING.heroStartMs;
-    splashPeelAt = endAt;
+    splashPeelAt = endAt + 60;
 
     if (splashEl) {
       splashEl.classList.add("is-active");
@@ -2018,7 +2548,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       const radiusX = Math.min(126, Math.max(78, window.innerWidth * 0.095));
       const radiusY = radiusX * 0.65;
       const dir = i % 3 === 2 ? -1 : 1;
-      const speed = (0.0026 + Math.random() * 0.0014) * dir;
+      const speed = (0.0024 + Math.random() * 0.0012) * dir;
       const baseAngle = (i / orbitCount) * Math.PI * 2 - 0.5;
 
       const orbitPt = (t: number): Point => {
@@ -2035,7 +2565,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         x: startOrbit.x + Math.cos(baseAngle) * edgeDist,
         y: startOrbit.y + Math.sin(baseAngle) * edgeDist,
       };
-      const flyMs = 280 + Math.random() * 90;
+      const flyMs = 380 + Math.random() * 140;
 
       const hand = new Hand(handsOverlay, nextCastIdx++, entryPt, now);
       activeHands.push(hand);
@@ -2070,10 +2600,6 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     ensureLoop();
   }
 
-  sectionEls.forEach((sec) => {
-    plans.set(sec, prepareSection(sec));
-  });
-
   const cancelSplash = (now: number) => {
     if (splashEl) {
       splashEl.classList.remove("is-active");
@@ -2085,7 +2611,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
       const h = splashHands.pop()!;
       if (activeHands.includes(h)) {
         h.acts = [];
-        retireHand(h, now);
+        retireHand(h, now, true);
       }
     }
   };
@@ -2094,7 +2620,10 @@ export function initSwarmReveal(root: HTMLElement): () => void {
     const now = performance.now();
     lastScrollAt = now;
 
-    if (window.scrollY > 80 && (splashEl?.classList.contains("is-active") || splashHands.length > 0)) {
+    if (
+      window.scrollY > 80 &&
+      (splashEl?.classList.contains("is-active") || splashHands.length > 0)
+    ) {
       cancelSplash(now);
     }
 
@@ -2139,7 +2668,6 @@ export function initSwarmReveal(root: HTMLElement): () => void {
               return;
             }
             if (rect.bottom > 0 && rect.top < window.innerHeight) {
-              // Ensure all sections strictly above the landing section are already printed
               for (const other of sectionEls) {
                 if (other === sec || other.tagName === "HEADER") continue;
                 if (other.getBoundingClientRect().bottom <= 0) {
@@ -2149,7 +2677,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
               const curNow = performance.now();
               startSection(sec, Math.max(curNow, heroStartAt));
             }
-          }, 160);
+          }, 75);
           pendingSectionTimers.set(sec, tId);
         } else {
           const rect = sec.getBoundingClientRect();
@@ -2165,41 +2693,56 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         }
       }
     },
-    { rootMargin: "0px 0px -12% 0px" },
+    { rootMargin: "0px 0px -6% 0px" },
   );
 
   const fontsReady = document.fonts ? document.fonts.ready : Promise.resolve();
-  void Promise.race([fontsReady, new Promise<void>((res) => scheduleTimeout(res, TIMING.fontWaitMaxMs))]).then(
-    () => {
-      if (destroyed) return;
-      const heroRect = heroSection?.getBoundingClientRect();
-      const heroAtTop = Boolean(heroRect && heroRect.bottom > 0 && window.scrollY < window.innerHeight * 0.5);
+  void Promise.race([
+    fontsReady,
+    new Promise<void>((res) => scheduleTimeout(res, TIMING.fontWaitMaxMs)),
+  ]).then(() => {
+    if (destroyed) return;
 
-      if (heroAtTop) {
-        runSplashOrbital();
-      } else if (splashEl) {
-        splashEl.classList.remove("is-active");
-        splashEl.classList.add("is-done");
+    // 1. Hide every individual element (frames, untyped text, counters, bars, charts) BEFORE lifting is-preparing
+    sectionEls.forEach((sec) => {
+      plans.set(sec, prepareSection(sec));
+    });
+
+    // 2. Lift page-level mask cleanly with zero flash of un-animated content
+    docEl.classList.remove("is-preparing");
+
+    const heroRect = heroSection?.getBoundingClientRect();
+    const heroAtTop = Boolean(
+      heroRect &&
+        heroRect.bottom > 0 &&
+        window.scrollY < window.innerHeight * 0.5,
+    );
+
+    if (heroAtTop) {
+      runSplashOrbital();
+    } else if (splashEl) {
+      splashEl.classList.remove("is-active");
+      splashEl.classList.add("is-done");
+    }
+
+    sectionEls.forEach((sec) => {
+      const rect = sec.getBoundingClientRect();
+      if (rect.bottom <= 48 && !sec.matches("header")) {
+        revealSectionInstantly(sec);
+      } else if (isSectionReadyForReveal(sec) || sec.matches("header")) {
+        const startAt = heroAtTop
+          ? Math.max(performance.now(), heroStartAt)
+          : performance.now();
+        startSection(sec, startAt);
+      } else {
+        observer.observe(sec);
       }
-
-      sectionEls.forEach((sec) => {
-        const rect = sec.getBoundingClientRect();
-        if (rect.bottom <= 48 && !sec.matches("header")) {
-          revealSectionInstantly(sec);
-        } else if (isSectionReadyForReveal(sec) || sec.matches("header")) {
-          const startAt = heroAtTop
-            ? Math.max(performance.now(), heroStartAt)
-            : performance.now();
-          startSection(sec, startAt);
-        } else {
-          observer.observe(sec);
-        }
-      });
-    },
-  );
+    });
+  });
 
   return () => {
     destroyed = true;
+    docEl.classList.remove("is-preparing");
     observer.disconnect();
     frameObserver.disconnect();
     deferredFrames.clear();
@@ -2220,6 +2763,7 @@ export function initSwarmReveal(root: HTMLElement): () => void {
           f.classList.remove("rv-hidden", "rv-arrive");
         });
         plan.leaves.forEach((l) => {
+          l.el.classList.remove("rv-pending");
           l.el.style.scale = "";
           l.el.style.transformOrigin = "";
           l.el.style.clipPath = "";
@@ -2257,7 +2801,9 @@ export function initSwarmReveal(root: HTMLElement): () => void {
         });
         plan.lights.forEach((l) => l.classList.add("is-lit"));
       }
-      sec.querySelectorAll<HTMLElement>(".chart-area").forEach((a) => a.classList.add("is-lit"));
+      sec
+        .querySelectorAll<HTMLElement>(".chart-area")
+        .forEach((a) => a.classList.add("is-lit"));
       sectionLayers.get(sec)?.remove();
     });
 

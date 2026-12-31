@@ -8,17 +8,23 @@ from app.core.tracing import get_tracer
 
 logger = get_logger(__name__)
 
-# Invisible formatting, zero-width, and directional override characters
-_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]")
+# Invisible formatting, zero-width, and directional override/isolate characters
+_ZERO_WIDTH_RE = re.compile(r"[\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad]")
 
 # HTML comments (often used to hide prompt injections in Markdown/PDF text)
 _HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
 
-# Hidden HTML/CSS spans sometimes embedded in Markdown files
+# Hidden HTML/CSS elements and non-content script/style blocks sometimes embedded in Markdown
 _HIDDEN_HTML_SPAN_RE = re.compile(
-    r"<(?:span|div|p)\b[^>]*(?:display\s*:\s*none|visibility\s*:\s*hidden|"
-    r"opacity\s*:\s*0(?:\.0+)?\b|font-size\s*:\s*0(?:px|pt)?\b|"
-    r"color\s*:\s*(?:#fff(?:fff)?|white))[^>]*>(.*?)</(?:span|div|p)>",
+    r"<(?:script|style)\b[^>]*>(.*?)</(?:script|style)>|"
+    r"<(?P<tag>[A-Za-z][A-Za-z0-9]*)\b[^>]*(?:"
+    r"\bhidden\b|"
+    r"display\s*:\s*none|"
+    r"visibility\s*:\s*hidden|"
+    r"opacity\s*:\s*0(?:\.0+)?\b|"
+    r"font-size\s*:\s*0(?:px|pt)?\b|"
+    r"color\s*:\s*(?:#fff(?:fff)?|white)"
+    r")[^>]*>(.*?)</(?P=tag)>",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -121,10 +127,11 @@ def _strip_hidden_markup(text: str, flags: list[dict[str, Any]]) -> str:
 
     def _replace_hidden_span(match: re.Match[str]) -> str:
         """Strip a visually hidden HTML element and record an audit flag."""
+        inner = (match.group(1) or match.group(3) or "").strip()
         flags.append(
             {
                 "type": "hidden_html_element",
-                "excerpt": match.group(1).strip()[:160],
+                "excerpt": inner[:160],
                 "detail": "Stripped visually hidden HTML element.",
             }
         )

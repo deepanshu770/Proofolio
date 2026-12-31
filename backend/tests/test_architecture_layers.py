@@ -349,3 +349,55 @@ def test_architectural_dependency_boundaries() -> None:
                     assert not alias.name.startswith(forbidden_domain_prefixes), (
                         f"{domain_file.name} leaked infrastructure import: {alias.name}"
                     )
+
+
+def test_normalize_asyncpg_database_url_for_neon_and_postgres() -> None:
+    """Standard Neon/Postgres URLs normalize cleanly to asyncpg + ssl=require."""
+    from app.core.database import normalize_asyncpg_database_url
+
+    assert (
+        normalize_asyncpg_database_url(
+            "postgresql://user:pass@ep-cool.neon.tech/neondb?sslmode=require&channel_binding=require"
+        )
+        == "postgresql+asyncpg://user:pass@ep-cool.neon.tech/neondb?ssl=require"
+    )
+    assert (
+        normalize_asyncpg_database_url("postgres://user:pass@host:5432/db?sslmode=disable")
+        == "postgresql+asyncpg://user:pass@host:5432/db"
+    )
+    assert (
+        normalize_asyncpg_database_url("postgresql+asyncpg://u:p@localhost:5432/app")
+        == "postgresql+asyncpg://u:p@localhost:5432/app"
+    )
+
+
+async def test_ping_endpoint_and_multi_origin_cors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET /ping returns ok without probing dependencies, and CORS accepts comma-separated origins."""
+    from httpx import ASGITransport, AsyncClient
+
+    from app.core.config import get_settings
+    from app.main import create_app
+
+    monkeypatch.setenv("FRONTEND_URL", "https://proofolio.duckdns.org, https://demo.vercel.app")
+    get_settings.cache_clear()
+    try:
+        called = False
+
+        class _ExplodingHealthService:
+            async def check_all(self) -> Any:
+                nonlocal called
+                called = True
+                raise AssertionError("GET /ping must not invoke dependency health probes")
+
+        test_app = create_app(health_service=_ExplodingHealthService())  # type: ignore[arg-type]
+        async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
+            ping_res = await client.get(
+                "/ping",
+                headers={"Origin": "https://proofolio.duckdns.org"},
+            )
+            assert ping_res.status_code == 200
+            assert ping_res.json() == {"status": "ok"}
+            assert ping_res.headers.get("access-control-allow-origin") == "https://proofolio.duckdns.org"
+            assert called is False
+    finally:
+        get_settings.cache_clear()

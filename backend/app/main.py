@@ -37,17 +37,29 @@ def create_app(health_service: HealthCheckService | None = None) -> FastAPI:
     setup_logging(level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
     checker = health_service or HealthCheckService()
 
+    is_prod = settings.ENVIRONMENT.strip().lower() == "production"
     app = FastAPI(
         title="ProofFolio API",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
+
+    allowed_origins = [
+        origin.strip().rstrip("/")
+        for origin in settings.FRONTEND_URL.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ]
+    if not allowed_origins:
+        allowed_origins = ["http://localhost:3000"]
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[settings.FRONTEND_URL],
+        allow_origins=allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
     app.add_middleware(ObservabilityMiddleware)
@@ -56,6 +68,11 @@ def create_app(health_service: HealthCheckService | None = None) -> FastAPI:
     app.include_router(internal_router)
     app.include_router(candidate_router)
     app.include_router(public_router)
+
+    @app.get("/ping", tags=["health"])
+    async def ping() -> dict[str, str]:
+        """Lightweight liveness probe for keep-alive monitors without touching DB/Redis/S3."""
+        return {"status": "ok"}
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     async def health_check() -> JSONResponse:

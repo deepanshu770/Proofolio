@@ -49,13 +49,11 @@ const CitationDrawer = dynamic(
 interface RecruiterPortfolioWorkspaceProps {
   portfolio: PublicPortfolioResponse;
   portfolioContent: ReactNode;
-  footer?: ReactNode;
 }
 
 export function RecruiterPortfolioWorkspace({
   portfolio,
   portfolioContent,
-  footer,
 }: RecruiterPortfolioWorkspaceProps) {
   const tabStorageKey = `prooffolio:tab:${portfolio.slug}`;
   const [activeTab, setActiveTab] = useState<"portfolio" | "jd_fit">("portfolio");
@@ -176,8 +174,6 @@ export function RecruiterPortfolioWorkspace({
           </div>
         </main>
       </div>
-
-      {footer}
 
       {inspectedCitation ? (
         <CitationDrawer

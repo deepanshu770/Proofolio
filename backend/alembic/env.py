@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 import app.models  # noqa: F401  Ensure all ORM models are registered on Base.metadata
 from alembic import context
 from app.core.config import get_settings
-from app.core.database import Base
+from app.core.database import Base, normalize_asyncpg_database_url
 
 config = context.config
 
@@ -20,7 +20,7 @@ target_metadata = Base.metadata
 
 def get_url() -> str:
     """Return database URL from application settings."""
-    return get_settings().DATABASE_URL
+    return normalize_asyncpg_database_url(get_settings().DATABASE_URL)
 
 
 def run_migrations_offline() -> None:

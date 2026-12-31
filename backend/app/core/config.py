@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     # Auth & Security
     INTERNAL_API_SECRET: str = Field(..., min_length=16)
     BACKEND_JWT_SECRET: str = Field(..., min_length=16)
-    BACKEND_JWT_ALGORITHM: str = "HS256"
+    BACKEND_JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
     BACKEND_JWT_EXPIRE_SECONDS: int = 60 * 60 * 24 * 7
     GITHUB_TOKEN_ENCRYPTION_KEY: str
     DEV_AUTH_BYPASS: bool = False

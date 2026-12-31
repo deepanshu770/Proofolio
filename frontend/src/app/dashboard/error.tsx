@@ -2,7 +2,9 @@
 
 import { useEffect } from "react";
 
+import { BackendUnavailableView } from "@/components/BackendUnavailableView";
 import { ErrorCard } from "@/components/ErrorCard";
+import { isBackendUnavailableError } from "@/lib/backend";
 
 export default function DashboardError({
   error,
@@ -14,6 +16,10 @@ export default function DashboardError({
   useEffect(() => {
     console.error("Dashboard route error:", error);
   }, [error]);
+
+  if (isBackendUnavailableError(error)) {
+    return <BackendUnavailableView currentPath="/dashboard" onRetry={reset} />;
+  }
 
   return (
     <ErrorCard

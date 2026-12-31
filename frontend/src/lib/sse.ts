@@ -14,12 +14,20 @@ export function getPublicApiBaseUrl(): string {
 export function sanitizeExternalHref(url?: string | null): string | null {
   if (!url) return null;
   const trimmed = url.trim();
-  if (
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("mailto:")
-  ) {
-    return trimmed;
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === "https:" ||
+      parsed.protocol === "http:" ||
+      parsed.protocol === "mailto:"
+    ) {
+      return trimmed;
+    }
+  } catch {
+    return null;
   }
   return null;
 }

@@ -2,7 +2,9 @@
 
 import { useEffect } from "react";
 
+import { BackendUnavailableView } from "@/components/BackendUnavailableView";
 import { ErrorCard } from "@/components/ErrorCard";
+import { isBackendUnavailableError } from "@/lib/backend";
 
 export default function AppError({
   error,
@@ -14,6 +16,10 @@ export default function AppError({
   useEffect(() => {
     console.error("Unhandled app route error:", error);
   }, [error]);
+
+  if (isBackendUnavailableError(error)) {
+    return <BackendUnavailableView onRetry={reset} />;
+  }
 
   return (
     <ErrorCard

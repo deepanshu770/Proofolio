@@ -21,13 +21,9 @@ const githubSyncResponseSchema = z.object({
   access_jwt: z.string().min(1),
 });
 
-export function getBackendInternalUrl(): string {
-  return (
-    process.env.BACKEND_INTERNAL_URL ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    "http://localhost:8000"
-  ).replace(/\/+$/, "");
-}
+import { getBackendInternalUrl } from "@/lib/backend";
+
+export { getBackendInternalUrl };
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   trustHost: true,
