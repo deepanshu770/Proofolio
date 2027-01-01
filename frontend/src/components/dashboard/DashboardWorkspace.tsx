@@ -15,6 +15,7 @@ import {
 
 import { BackendUnavailableView } from "@/components/BackendUnavailableView";
 import { EditorialHeader } from "@/components/EditorialHeader";
+import { LogoutButton } from "@/components/LogoutButton";
 import { fetchJson, getErrorMessage, isAbortError } from "@/lib/api-error";
 import { isBackendUnavailableError } from "@/lib/backend";
 import type {
@@ -70,6 +71,7 @@ const SandboxAnalyticsTab = dynamic(
 interface DashboardWorkspaceProps {
   username: string;
   initialTab?: DashboardTabId;
+  isDevBypass?: boolean;
 }
 
 const NAV_ITEMS: { id: DashboardTabId; label: string; icon: typeof UserCheck }[] = [
@@ -82,6 +84,7 @@ const NAV_ITEMS: { id: DashboardTabId; label: string; icon: typeof UserCheck }[]
 export function DashboardWorkspace({
   username,
   initialTab = "profile",
+  isDevBypass = false,
 }: DashboardWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<DashboardTabId>(initialTab);
   const [me, setMe] = useState<CandidateMeResponse | null>(null);
@@ -217,37 +220,48 @@ export function DashboardWorkspace({
     .map((p) => p.name)
     .filter(Boolean);
 
-  const headerRightSlot = me ? (
+  const headerRightSlot = (
     <>
-      <span
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium ${
-          me.is_published
-            ? "border-[color-mix(in_srgb,var(--verified-ink)_25%,transparent)] bg-[var(--verified-bg)] text-[var(--verified-ink)]"
-            : "border-[var(--rule)] bg-[var(--surface-low)] text-[var(--soft)]"
-        }`}
-      >
-        <span
-          className={`h-1.5 w-1.5 rounded-full ${
-            me.is_published ? "bg-[var(--verified-ink)]" : "bg-[var(--soft)]"
-          }`}
-          aria-hidden="true"
-        />
-        {me.is_published ? "Published" : "Draft"}
-      </span>
-      <span className="hidden rounded-full border border-[var(--rule)] bg-[var(--surface-low)] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--soft)] sm:inline-flex">
-        index v{me.index_version}
-      </span>
-      <a
-        href={`/u/${me.slug}`}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="btn-pill-line max-w-[140px] px-3 py-1.5 font-mono text-[11px] sm:max-w-[220px]"
-      >
-        <span className="truncate">/u/{me.slug}</span>
-        <ExternalLink className="h-3 w-3 shrink-0" />
-      </a>
+      {me && (
+        <>
+          <span
+            className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium md:inline-flex ${
+              me.is_published
+                ? "border-[color-mix(in_srgb,var(--verified-ink)_25%,transparent)] bg-[var(--verified-bg)] text-[var(--verified-ink)]"
+                : "border-[var(--rule)] bg-[var(--surface-low)] text-[var(--soft)]"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                me.is_published ? "bg-[var(--verified-ink)]" : "bg-[var(--soft)]"
+              }`}
+              aria-hidden="true"
+            />
+            {me.is_published ? "Published" : "Draft"}
+          </span>
+          <span className="hidden rounded-full border border-[var(--rule)] bg-[var(--surface-low)] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--soft)] sm:inline-flex">
+            index v{me.index_version}
+          </span>
+          <a
+            href={`/u/${me.slug}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-pill-line max-w-[96px] px-2.5 py-1.5 font-mono text-[11px] sm:max-w-[200px] sm:px-3"
+          >
+            <span className="truncate">/u/{me.slug}</span>
+            <ExternalLink className="h-3 w-3 shrink-0" />
+          </a>
+        </>
+      )}
+      {isDevBypass ? (
+        <span className="hidden rounded-full border border-[var(--rule)] bg-[var(--surface-low)] px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-wider text-[var(--soft)] sm:inline-flex">
+          Dev Auth Bypass
+        </span>
+      ) : (
+        <LogoutButton className="px-2.5 py-1.5 text-xs sm:px-3" />
+      )}
     </>
-  ) : null;
+  );
 
   const mobileTabBar = (
     <div

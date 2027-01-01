@@ -8,10 +8,11 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
-import { signIn, signOut } from "@/auth";
+import { signIn } from "@/auth";
 import { GitHubIcon } from "@/components/BrandIcons";
 import { EditorialFooter } from "@/components/EditorialFooter";
 import { EditorialHeader } from "@/components/EditorialHeader";
+import { LogoutButton } from "@/components/LogoutButton";
 import { CapabilityBento } from "@/components/home/CapabilityBento";
 import { HomeSwarmController } from "@/components/home/HomeSwarmController";
 import { InteractiveProofStage } from "@/components/home/InteractiveProofStage";
@@ -45,6 +46,9 @@ export default async function HomePage() {
       <Link href="/dashboard" data-frame="" className="btn-pill-ink px-4 py-2 text-xs">
         Dashboard
       </Link>
+      {!session.isDevBypass && (
+        <LogoutButton dataFrame className="px-3 py-2 text-xs" />
+      )}
     </div>
   ) : (
     <form action={signInWithGitHubAction}>
@@ -142,20 +146,7 @@ export default async function HomePage() {
                           Dev Auth Bypass
                         </span>
                       ) : (
-                        <form
-                          action={async () => {
-                            "use server";
-                            await signOut();
-                          }}
-                        >
-                          <button
-                            type="submit"
-                            data-frame=""
-                            className="rounded-full px-3.5 py-2.5 text-sm font-medium text-[var(--soft)] transition-colors hover:text-[var(--ink)]"
-                          >
-                            Sign out
-                          </button>
-                        </form>
+                        <LogoutButton dataFrame className="px-5 py-3 text-sm" />
                       )}
                     </>
                   ) : (

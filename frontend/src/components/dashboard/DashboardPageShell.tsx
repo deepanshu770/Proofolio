@@ -30,6 +30,7 @@ export async function DashboardPageShell({
     <DashboardWorkspace
       username={session.user?.name ?? session.slug ?? "candidate"}
       initialTab={initialTab}
+      isDevBypass={Boolean(session.isDevBypass)}
     />
   );
 }
